@@ -27,7 +27,7 @@ export type ProjectedDiagnostic = {
 }
 
 export type ThreadSection = {
-  /** Stable identifier for folding/state (e.g. "commit:e4f5a6b"). */
+  /** Stable unique identifier for folding/state (e.g. "commit:e4f5a6b"). */
   id: string
   /** Concise human-readable section heading (e.g. "commit e4f5a6b", "round 1"). */
   label: string
@@ -37,7 +37,7 @@ export type ThreadSection = {
   summary: string
   /** Primary visible replies in this section. */
   visible: MessageView[]
-  /** Optional internal/secondary replies folded behind a quiet toggle. */
+  /** Optional secondary replies folded behind a quiet toggle. */
   notes: MessageView[]
   /** Optional inline status supplied by the projector. */
   status: { label: string; tone: ProjectionTone } | null
@@ -66,12 +66,13 @@ export type ThreadProjector = (input: ThreadProjectorInput) => ThreadViewModel |
 export const NO_PROJECTORS: readonly ThreadProjector[] = Object.freeze([])
 
 /**
- * Run opt-in projectors in order, returning the first non-null projection.
+ * Run opt-in projectors in order, returning the first valid non-null projection.
  *
  * Safety invariants enforced before accepting a projection:
- * 1. Every reply in `input.replies` must appear in the projection (no silent drops).
- * 2. If `newFrom` is set, the projected order must not place an unread reply before
- *    the `newFrom` boundary (preserving chronological unread semantics).
+ * 1. Throwing projectors are skipped so a buggy extension never crashes the thread pane.
+ * 2. Every `section.id` must be unique.
+ * 3. Projected replies must be an exact bijection (permutation) of `input.replies` — no drops, duplicates, or fabricated IDs.
+ * 4. If `newFrom` is set, read replies must stay before `newFrom` and unread replies must stay at/after `newFrom` (both sides of the boundary).
  */
 export function runThreadProjectors(
   input: ThreadProjectorInput,
@@ -80,13 +81,29 @@ export function runThreadProjectors(
 ): ThreadViewModel | null {
   if (projectors.length === 0) return null
   for (const project of projectors) {
-    const result = project(input)
+    let result: ThreadViewModel | null
+    try {
+      result = project(input)
+    } catch {
+      continue
+    }
     if (!result) continue
-    if (!isLosslessProjection(input.replies, result)) continue
-    if (newFrom !== null && !preservesUnreadBoundary(input.replies, result, newFrom)) continue
+    if (!hasUniqueSectionIds(result)) continue
+    const rendered = projectedMessageIds(result)
+    if (!isExactReplyPermutation(input.replies, rendered)) continue
+    if (newFrom !== null && !preservesUnreadBoundary(input.replies, rendered, newFrom)) continue
     return result
   }
   return null
+}
+
+function hasUniqueSectionIds(vm: ThreadViewModel): boolean {
+  const seen = new Set<string>()
+  for (const section of vm.sections) {
+    if (!section.id || seen.has(section.id)) return false
+    seen.add(section.id)
+  }
+  return true
 }
 
 function projectedMessageIds(vm: ThreadViewModel): string[] {
@@ -99,30 +116,53 @@ function projectedMessageIds(vm: ThreadViewModel): string[] {
   return ids
 }
 
-/** Reject a projection that silently omits any reply from the board. */
-function isLosslessProjection(replies: readonly MessageView[], vm: ThreadViewModel): boolean {
-  const projected = new Set(projectedMessageIds(vm))
-  for (const r of replies) {
-    if (!projected.has(r.id)) return false
+/** Require an exact 1:1 permutation of `input.replies` (no drops, no duplicates, no fabricated IDs). */
+function isExactReplyPermutation(replies: readonly MessageView[], rendered: readonly string[]): boolean {
+  if (rendered.length !== replies.length) return false
+  const canonical = new Set(replies.map((r) => r.id))
+  const seen = new Set<string>()
+  for (const id of rendered) {
+    if (!canonical.has(id) || seen.has(id)) return false
+    seen.add(id)
   }
-  return true
+  return seen.size === canonical.size
 }
 
 /**
- * Reject a projection that moves an unread reply (index >= unreadStart in the
- * chronological log) before `newFrom` in rendered order.
+ * Validate both sides of the `newFrom` unread boundary:
+ * - No unread reply may appear before `newFrom` in rendered order.
+ * - No already-read reply may appear after `newFrom` in rendered order.
  */
-function preservesUnreadBoundary(replies: readonly MessageView[], vm: ThreadViewModel, newFrom: string): boolean {
+function preservesUnreadBoundary(replies: readonly MessageView[], rendered: readonly string[], newFrom: string): boolean {
   const unreadStart = replies.findIndex((r) => r.id === newFrom)
   if (unreadStart === -1) return true
+  const readIds = new Set(replies.slice(0, unreadStart).map((r) => r.id))
   const unreadIds = new Set(replies.slice(unreadStart).map((r) => r.id))
-  const rendered = projectedMessageIds(vm)
   const renderedNewIdx = rendered.indexOf(newFrom)
   if (renderedNewIdx === -1) return false
   for (let i = 0; i < renderedNewIdx; i += 1) {
     if (unreadIds.has(rendered[i]!)) return false
   }
+  for (let i = renderedNewIdx + 1; i < rendered.length; i += 1) {
+    if (readIds.has(rendered[i]!)) return false
+  }
   return true
+}
+
+/** Return the set of unread reply IDs starting at `newFrom` (empty when `newFrom` is absent). */
+export function unreadReplyIds(replies: readonly MessageView[], newFrom: string | null): ReadonlySet<string> {
+  if (!newFrom) return new Set()
+  const idx = replies.findIndex((r) => r.id === newFrom)
+  if (idx === -1) return new Set()
+  return new Set(replies.slice(idx).map((r) => r.id))
+}
+
+/** True when a section contains any message ID in `ids` (either in `visible` or in `notes`). */
+export function sectionHasAny(section: ThreadSection, ids: ReadonlySet<string>): { inSection: boolean; inNotes: boolean } {
+  if (ids.size === 0) return { inSection: false, inNotes: false }
+  const inNotes = section.notes.some((m) => ids.has(m.id))
+  const inVisible = section.visible.some((m) => ids.has(m.id))
+  return { inSection: inVisible || inNotes, inNotes }
 }
 
 /** True when a section contains `messageId` (either in `visible` or in `notes`). */
@@ -140,30 +180,34 @@ export type DisclosureInput = {
   explicitOpen: boolean | undefined
   explicitNotesOpen: boolean | undefined
   everOpened: boolean
-  newFrom: string | null
+  unreadIds: ReadonlySet<string>
   targetId: string | null
   editingId: string | null
 }
 
 /**
  * Pure disclosure decision for a section and its folded notes:
- * - A single section always stays open.
- * - Active editing (`editingId`), an explicit deep-link (`targetId`), or an unread
- *   marker (`newFrom`) always forces the containing section (and notes) open—even if
- *   previously collapsed.
- * - Any section already opened once stays open when a newer section arrives so live
- *   updates never collapse what someone is reading or editing.
+ * - A single section is always open (and non-collapsible).
+ * - Active editing (`editingId`), an explicit deep-link (`targetId`), or any unread
+ *   reply (`unreadIds`) locks the containing section (and notes) open so no unread
+ *   message, target, or active edit is ever hidden.
+ * - Any section already opened once stays open when a newer section arrives.
  */
-export function resolveSectionDisclosure(input: DisclosureInput): { open: boolean; notesOpen: boolean } {
+export function resolveSectionDisclosure(input: DisclosureInput): {
+  open: boolean
+  lockedOpen: boolean
+  notesOpen: boolean
+  lockedNotesOpen: boolean
+} {
   const singleSection = input.total === 1
-  const newHit = sectionHasMessage(input.section, input.newFrom)
+  const unreadHit = sectionHasAny(input.section, input.unreadIds)
   const targetHit = sectionHasMessage(input.section, input.targetId)
   const editHit = sectionHasMessage(input.section, input.editingId)
 
-  const mustOpen = singleSection || newHit.inSection || targetHit.inSection || editHit.inSection
-  const mustOpenNotes = newHit.inNotes || targetHit.inNotes || editHit.inNotes
+  const lockedOpen = singleSection || unreadHit.inSection || targetHit.inSection || editHit.inSection
+  const lockedNotesOpen = unreadHit.inNotes || targetHit.inNotes || editHit.inNotes
 
-  const open = mustOpen ? true : (input.explicitOpen ?? (input.everOpened || input.index === input.total - 1))
-  const notesOpen = mustOpenNotes ? true : (input.explicitNotesOpen ?? false)
-  return { open, notesOpen }
+  const open = lockedOpen ? true : (input.explicitOpen ?? (input.everOpened || input.index === input.total - 1))
+  const notesOpen = lockedNotesOpen ? true : (input.explicitNotesOpen ?? false)
+  return { open, lockedOpen, notesOpen, lockedNotesOpen }
 }

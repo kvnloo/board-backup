@@ -38,7 +38,8 @@ const PAGES: readonly Page[] = []
  * `board({ team, api })` in an app of yours, made once. `base` is the path it's served under, when
  * that isn't the site's root (`/board`). With `shared`, the handle is one every visitor shares, such
  * as your deployment's: the page asks each who they post as before it reads, and never writes as
- * the handle.
+ * the handle. `projectors` supplies optional pure `ThreadProjector` functions for apps that want
+ * structured thread sections, folded notes, or header facts.
  */
 export function App({
   team,
