@@ -2,7 +2,7 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import { BlockCard } from '../inspector/blocks.tsx'
-import { escapedString, inlineParts, jsonCopyText, readableStringParts, shortToken, structuredString } from '../inspector/json-value.ts'
+import { escapedString, inlineParts, isCollapsibleToken, jsonCopyText, readableStringParts, shortToken, structuredString, tokenParts } from '../inspector/json-value.ts'
 
 function card(data: Record<string, unknown>, collapsedByDefault = false) {
   const block = { schema: 'example.run', version: 1, data }
@@ -29,6 +29,22 @@ describe('strings in a block', () => {
     for (const text of ['[]'.padEnd(512_001), '[] trailing', '{"a":', '{hello}', '42', 'false', 'null', '"[1]"']) {
       expect(structuredString(text)).toBeNull()
     }
+  })
+
+  it('splits long unbroken tokens into an elidable prefix and preserved suffix for middle truncation', () => {
+    const path = '/Users/wycats/Code/board/packages/board/inspector/blocks.tsx'
+    expect(isCollapsibleToken(path)).toBe(true)
+    expect(isCollapsibleToken('short-id')).toBe(false)
+    expect(isCollapsibleToken('a sentence with spaces that is longer than 32 chars')).toBe(false)
+    const parts = tokenParts(path)
+    expect(parts.prefix + parts.suffix).toBe(path)
+    expect(parts.suffix.length).toBeLessThanOrEqual(24)
+    expect(parts.suffix).toContain('blocks.tsx')
+
+    const html = card({ path })
+    expect(html).toContain('jv-token-prefix')
+    expect(html).toContain('jv-token-suffix')
+    expect(html).toContain('aria-label="Show full string"')
   })
 
   it('shortens UUIDs and hex digests with an ellipsis without truncating decimal timestamps', () => {

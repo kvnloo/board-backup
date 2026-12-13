@@ -3,9 +3,9 @@ const PREFIXED_DIGEST_RE = /^(sha256:|sha512:|md5:)([0-9a-f]{12,128})$/i
 const HEX_DIGEST_RE = /^(?=.*[a-f])[0-9a-f]{12,128}$/i
 
 /**
- * Shorten opaque machine identifiers (UUIDs, prefixed digests, or hex hashes
- * containing at least one hex letter a-f) with a visible ellipsis while leaving
- * decimal numbers/timestamps untouched.
+ * Shorten opaque machine identifiers for compact inline collection previews
+ * (UUIDs, prefixed digests, or hex hashes containing a-f) with a visible
+ * ellipsis while leaving decimal numbers/timestamps untouched.
  */
 export function shortToken(value: string): { shown: string; shortened: boolean } {
   const uuid = UUID_RE.exec(value)
@@ -14,6 +14,24 @@ export function shortToken(value: string): { shown: string; shortened: boolean }
   if (prefixed) return { shown: `${prefixed[1]}${prefixed[2]!.slice(0, 7)}…`, shortened: true }
   if (HEX_DIGEST_RE.test(value)) return { shown: `${value.slice(0, 7)}…`, shortened: true }
   return { shown: value, shortened: false }
+}
+
+/**
+ * True when a string is a single unbroken non-whitespace, non-control token
+ * (such as a file path, URL, UUID, digest, or URI) that benefits from
+ * middle-truncation (prefix + preserved suffix) when collapsed.
+ */
+export function isCollapsibleToken(value: string): boolean {
+  return value.length > 32 && !/[\s\p{Cc}\u2028\u2029]/u.test(value) && structuredString(value) === null
+}
+
+/** Split a collapsible token into an elidable prefix and a preserved suffix (up to 24 chars, at most 1/3 of length). */
+export function tokenParts(value: string): { prefix: string; suffix: string } {
+  const suffixSize = Math.min(24, Math.floor(value.length / 3))
+  return {
+    prefix: value.slice(0, -suffixSize),
+    suffix: value.slice(-suffixSize),
+  }
 }
 
 // Match JSON integers outside quoted strings to detect numbers exceeding IEEE-754 safe integer precision.

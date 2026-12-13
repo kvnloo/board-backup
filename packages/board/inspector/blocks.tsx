@@ -2,7 +2,7 @@ import { Braces, ChevronDown, ChevronRight, Copy } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { BlockView, SchemaView } from '@vercel/board'
 import * as board from './board.ts'
-import { collectionPreview, escapedString, hasEscapes, inlineParts, jsonCopyText, readableStringParts, shortToken, structuredString } from './json-value.ts'
+import { collectionPreview, escapedString, hasEscapes, inlineParts, isCollapsibleToken, jsonCopyText, readableStringParts, structuredString, tokenParts } from './json-value.ts'
 import { Link } from './nav.tsx'
 import { blockFields } from './store.ts'
 import { nativeMenu } from './ui.tsx'
@@ -55,19 +55,66 @@ function StringRow({ label, description, value, ancestors }: Row & { value: stri
   const [expanded, setExpanded] = useState(false)
   const modes: Mode[] = parsed ? ['json', 'text', 'escaped'] : hasEscapes(value) ? ['text', 'escaped'] : []
   const mode = choice && modes.includes(choice) ? choice : modes[0] ?? 'text'
-  const { shown, shortened } = shortToken(value)
   const key = <span className="jv-key" title={description}>{label}: </span>
   const url = /^https?:\/\/\S+$/.test(value)
-  if (!modes.length && (shortened || value.length <= 80 || url)) {
+  const token = !parsed && !modes.length && isCollapsibleToken(value)
+
+  // Unbroken long tokens (paths, UUIDs, digests, URLs) use Glade-style middle-truncation
+  // (elided prefix + preserved suffix) with an explicit expand/collapse toggle so filenames
+  // and trailing ID segments stay readable at narrow widths.
+  if (token && !expanded) {
+    const { prefix, suffix } = tokenParts(value)
+    return (
+      <div className="jv-row jv-token-row">
+        {key}
+        <span className="jv-token" title={value}>
+          {url ? (
+            <a href={value} target="_blank" rel="noreferrer" className="jv-token-link">
+              <span className="jv-token-prefix">{prefix}</span>
+              <span className="jv-token-suffix">{suffix}</span>
+            </a>
+          ) : (
+            <>
+              <span className="jv-token-prefix">{prefix}</span>
+              <span className="jv-token-suffix">{suffix}</span>
+            </>
+          )}
+          <button type="button" className="jv-token-reveal" aria-expanded={false} aria-label="Show full string" title="Show full string" onClick={() => setExpanded(true)}>
+            ↗
+          </button>
+        </span>
+        <CopyValue value={value} />
+      </div>
+    )
+  }
+
+  if (token && expanded) {
+    return (
+      <div className="jv-row-block">
+        <div className="jv-head">
+          {key}
+          <button type="button" className="jv-more" aria-expanded={true} aria-label="Collapse string" title="Collapse string" onClick={() => setExpanded(false)}>
+            Collapse
+          </button>
+          <CopyValue value={value} />
+        </div>
+        <div className="jv-text">
+          {url ? (
+            <a href={value} target="_blank" rel="noreferrer">{value}</a>
+          ) : (
+            value
+          )}
+        </div>
+      </div>
+    )
+  }
+
+  if (!modes.length && (value.length <= 80 || url)) {
     return (
       <div className="jv-row">
         {key}
         {url ? (
           <a href={value} target="_blank" rel="noreferrer">{value}</a>
-        ) : shortened ? (
-          <button type="button" className="jv-token" title={value} aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
-            {expanded ? value : shown}
-          </button>
         ) : (
           <span className="jv-string">{value || '""'}</span>
         )}
