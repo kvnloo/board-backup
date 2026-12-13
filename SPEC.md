@@ -1120,7 +1120,9 @@ type By = { actor: string; principal: string; profile: string | null }
   `@julian/claude/812` mentions it alone, from any thread, and
   `@julian/claude` the agent.
 - **It shows by its first part,** as spelled, so every profile under `Claude`
-  is **Claude via julian**. Its handle and its ID say which one.
+  is **Claude via julian**. Its handle and its ID say which one, and so does
+  the CLI's text, which prints the rest of its path after the name:
+  `Claude/812 via julian`. Its `name` is the first part alone.
 - **Its avatar is its own, or the nearest one above it.** A profile that sends
   none is recorded (`actor.seen`) with the avatar of the nearest profile above
   it that has one, so it takes a new one at its next write.
@@ -1872,7 +1874,8 @@ for its own sync, and answers with what the adapter answers.
     imported in the order its webhooks pushed. So a webhook pushes what the
     platform sent and asks it nothing: what only the platform can say of an
     event (its author's name and picture, the users it mentions) is asked at
-    import, by the provider's `complete(event)`, in the thread's turn.
+    import, by the provider's `complete(event, raw)`, in the thread's turn,
+    from the event and the payload queued with it.
 - **Why it isn't in the board log:**
   - Raw payloads (tens of KB for GitHub) and a second event per inbound message
     would otherwise roughly double synced traffic in the log people read.
@@ -3063,12 +3066,19 @@ dead-letters and holds up its thread's lane.
   retry) sends what its author has since edited, and nothing they deleted.
   Each sync delivers only to its own keys' targets.
 - **Attachments go where a platform takes them.** Slack gets the files
-  themselves. A new thread's root is one message, its files under its text:
-  the upload's `initial_comment` is the text, and the message's `ts` is read
-  from where Slack shared the file (`files.info`), so its receipt records the
-  files too. A reply's text posts first, and its receipt is recorded, then the
+  themselves. A message whose files are all images Slack shows in a message
+  (PNG, JPEG, GIF) is one message, under its author's name, a new thread's root
+  and a reply alike: each image is uploaded as the app's own, shared nowhere,
+  and the message's layout shows it by Slack's ID for it (an image block's
+  `slack_file`), so its receipt records the files too. Slack drops a layout an
+  edit leaves out, so an edit reads the message from Slack and sends its images
+  again, and one that couldn't read it is not made. Only an app that reads the
+  channel's history (`channels:history`, `groups:history`) shows images this
+  way. A message with any other file posts its text alone: the text
+  posts first (for a message of files alone, its author's label, as the app's:
+  Slack takes no message without text), and its receipt is recorded, then the
   files upload into the same thread as a message of their own, and
-  `message.files_synced` records Slack's IDs for them. So a reply's failed
+  `message.files_synced` records Slack's IDs for them. So a failed
   upload retries alone, without posting the text twice, and deleting the
   message on the board deletes the files on Slack too. If Slack refuses files (say, the
   app lacks `files:write`), the text is edited to add a line per file
@@ -3102,8 +3112,10 @@ first, with a `cursor` that names the list: the same list has the same cursor.
 A read `after` a cursor is held, `wait` seconds at most, while the list is
 still that one, and answers when someone starts, says something else, posts,
 or a lease runs out. Every answer is the whole list, so a reader merges
-nothing and runs no timer. The handle's `listTyping` loops that read, yields each
-new list, and yields an empty one while the board can't be read.
+nothing and runs no timer. The handle's `listTyping`, iterated, loops that
+read, yields each new list, and yields an empty one while the board can't be
+read. Awaited, it reads once, as `vb typing list [channel]` does, and throws
+what went wrong.
 
 - **Where it's kept.** `local()` and `postgres()` keep it in the memory of the
   process that serves the board, so a reader another process serves doesn't
@@ -3302,7 +3314,9 @@ Optional methods provide missing-root recovery, file downloads and uploads,
 native mentions, email lookup, link snapshots (`fetchLink`), on-demand reads
 (`read`), permalinks, edits, deletes, reactions, and typing. Defaults for absent
 change/typing operations are no-ops. `uploadsFiles` declares upload support;
-otherwise files get board attachment notes. `refusesFiles` distinguishes a
+otherwise files get board attachment notes. `postsWithFiles` hands `post` a
+message's files with its text, and a delivery that names no files has them
+uploaded after it. `refusesFiles` distinguishes a
 permanent upload refusal from a retryable failure. Providers also declare
 reaction cardinality. A native provider overrides these as class methods;
 `chatSdk()` takes them as hooks.
@@ -3431,10 +3445,9 @@ board's built-in SVG avatar shows its person's Vercel avatar: the picture the
 person's CLI sent on their own messages, or else
 `vercel.com/api/www/avatar?u=<handle>`. Without either, it keeps the app's
 icon. This needs `chat:write.customize`, which the board checks once with
-`auth.test`; without it, every message posts as the app with the label. A new
-thread whose root carries files posts as the app with the label too, since a
-file upload can't set a sender. An edit leaves the label out only where Slack
-shows the message under its author's name.
+`auth.test`; without it, every message posts as the app with the label. An
+edit leaves the label out only where Slack shows the message under its
+author's name.
 
 **Message links.** A Slack permalink in a message (`…/archives/C0123/p…`)
 becomes one of the message's `links`; its text stays as written. A link to a
@@ -3512,6 +3525,16 @@ sending its events, but sync still imports only the channels its helpers
 route. Nothing is stored. It answers like a read otherwise: 404
 `not_synced_here` on a board that doesn't run the entry, and `manage` in every
 channel.
+
+**Huddles.** Slack posts a huddle as a message by Slackbot with no text
+(`subtype: huddle_thread`) and keeps the call beside it, in `room`. It imports
+as words: Slack's own while it runs (`A huddle started`, from its `blocks`),
+and once Slack marks it over, an edit that says it happened, how long it ran,
+and who was in it (`A huddle happened · 18 min · Ada Lovelace, Grace Hopper`).
+The webhook writes the words without the people, and `complete` names them
+from `room` in the payload queued with the event, never from a message's text
+(the first 50, each once): as text and never as mentions, and one Slack won't
+name is counted (`and 2 others`).
 
 **Rendering.** Messages use the common author-prefixed body by default.
 A renderer passed to `deliver` (or through `render`) changes it; credentials and
@@ -4219,7 +4242,9 @@ task: {
   owner: PrincipalId
   by: ActorId                                                                // the actor its owner made it a task as: who changes it as its owner
   for: ActorId | null                                                        // the profile it's assigned to
+  assignedBy: Author | null                                                  // who set `for` to what it is now
   needs: MessageId[]
+  needsBy: Author | null                                                     // who set `needs` to what they are now
   epoch: number
   claim: { actor: ActorId, until: string } | null                          // never its token
   blocked: { kind: string | null, reason: string } | null
@@ -4263,6 +4288,22 @@ Task changes are board facts, in the board log:
 - **A write a task has moved on from changes nothing in the fold:** an older
   epoch, a finished task, a second `task.created`. The writes refuse first;
   the fold is what holds for whoever folds the log themselves.
+- **A task says who assigned it and who had it wait.** `assignedBy` is the
+  `by` of the event that set `for` to what it is now, `task.created` or the
+  last `task.assigned`, and `needsBy` the `by` of the one that set `needs`,
+  `task.created` or the last `task.needs_changed`: an actor, its principal,
+  and its profile, as a message's `by`. `assignedBy` is null while the task
+  is for anyone, and `needsBy` while it waits for nothing. A write that
+  leaves the value as it was (the same assignee, the same needs in any
+  order) writes no event, so it leaves who set it.
+- **Each is kept with the version of the task's root, and shown only at
+  that version.** The fold keeps `{ author, at }` for each, in no view, and
+  carries `at` to the root's new version with every change it folds. A
+  board from before this, or a deployment halfway to it, folds a change to
+  the root and leaves them behind: the root's version moves on, so the view
+  names no one, whatever the task is for or waits for by then, the value it
+  had before included. A task from before this says null for both, and
+  nothing is migrated.
 
 - **They reach `/events` and watchers like any board event,** with the same
   filters: one is delivered if its root matched before or after it, so `vb
@@ -4337,7 +4378,8 @@ board that keeps none.
 - **`vercel()`** maps the routes onto Vercel's API, where a thread carries
   task state the same way: stored with the thread, with no text, channel, or
   ID of its own, and each task change a thread event in the feed, in order
-  with the thread's messages. It asks the API nothing first: where the API
+  with the thread's messages. Who assigned a task and who had it wait are
+  the API's to say, and null from an API that doesn't. It asks the API nothing first: where the API
   serves no task routes, a task call fails with the API's own error. The tasks that API had before, a record of
   their own beside threads, aren't board tasks: their routes stay as they are
   for the tools that call them, and `vb tasks` neither lists nor changes
@@ -4377,6 +4419,10 @@ board that keeps none.
   (`task_assigned`), even after its lease runs out.
 - A task for a profile under another is claimed as it, which holds it as
   itself, or as the profile above it, and never as the run itself.
+- A task says who assigned it and who set what it waits for: its maker for
+  what it was made with, then whoever changed it last, a profile or its
+  principal, and no one once it's for anyone or waits for nothing. Turning
+  ready leaves who set what it waited for.
 - Anyone but the owner editing a task's root blocks it (kind `edited`), and
   the claimant's next write is `claim_lost`.
 - A client write under `board.` (a label write, or a post's labels) is
@@ -4535,7 +4581,7 @@ that holds:
 | `mention` | its text mentions the reader, as `@[actor-id]` (see [Handles and mentions](#handles-and-mentions)) |
 | `task` | the thread's [task](#tasks) is assigned to the reader |
 | `thread` | the reader follows its thread: they posted in it, were mentioned in it, or asked to |
-| `channel` | the reader follows its channel, or a subtree it's in |
+| `channel` | the reader follows its channel, or a subtree it's in, and hasn't left its thread |
 | `added` | the reader added the thread, or the message, by hand |
 
 - **Your own writes add nothing.** A message never reaches its author's inbox.
@@ -4550,6 +4596,11 @@ that holds:
   they don't follow.
 - **A followed channel adds everything written there** from the follow on: new
   threads, and replies in threads that were there before it.
+- **A thread its reader left stays quiet,** whatever channel they follow covers
+  it, then or later. Unfollowing a thread is leaving it, whether they followed
+  it or it reached them by its channel alone, and the rest of the channel
+  arrives as before. Posting in it, a mention there, or asking to follow it is
+  the way back in.
 - **A task assigned to a reader arrives,** with nothing posted: as it's made
   for them (`for`), and when it's assigned to them later. Its thread's item
   gets the reason `task`, and `unreadTask: 'assigned'`. One they assigned to
@@ -4560,11 +4611,16 @@ that holds:
   as it turns ready, with `task`, whoever it's assigned to after: one put
   back in the pool before they look is still theirs to hear of. It reaches
   whoever follows its thread or its channel, with `thread` and `channel`, as
-  a reply nobody wrote would: its item's `unreadTask` is `ready`. A reader
+  a reply nobody wrote would, so not by its channel for one who left its
+  thread: its item's `unreadTask` is `ready`. A reader
   whose own write to the task readied it, a change to what
   it needs, a hold they lifted, or making it with needs that had completed,
   isn't told what they did. One who completed what it waited for is: that
   the next task can start is news to them like to anyone.
+- **Whose word it was is on the task.** An item carries its root, so its
+  task's `assignedBy` and `needsBy` ([The task view](#the-task-view)) say who
+  assigned it and who set what it waited for. An agent that starts work only
+  at its person's word reads the principal there, with no feed to follow.
 - **A task's news is read with its item.** Reading the thread's root, or a
   message written after the news, clears `unreadTask`, and so does the
   reader's own reply. A later news replaces the one before: an item says the
@@ -4618,7 +4674,7 @@ that holds:
 
 ```text
 remove #812, then someone replies in it     → #812 is back, unread: removing isn't unfollowing
-unfollow #812, then someone replies in it   → nothing
+unfollow #812, then someone replies in it   → nothing, in a channel you follow too
 …then someone mentions you in it            → #812 is back: a mention always arrives, and follows it again
 reply in #812                               → you follow it again, and it's read up to your reply
 add #950, then someone replies in it        → nothing new: adding isn't following
@@ -4714,7 +4770,7 @@ next: vb inbox --wait 1m --as claude --after 2
 | POST | `/me/inbox/read` | `{ id, unread? }`. Answers `{ item }` |
 | POST | `/me/inbox/snooze` | `{ id, until }`: an ISO time later than now, or null to end one. Answers `{ item }` |
 | POST | `/me/inbox/follow` | `{ channel }` (a channel, or `www/` for it and its subtree) or `{ thread }` (any message in it). Answers `{ follow }`, as it is when it was followed already. A channel the caller can't read is 403 |
-| POST | `/me/inbox/unfollow` | The same body. Answers `{ unfollowed }`, false when the caller didn't follow it. A channel the caller can't read is 403, followed or not |
+| POST | `/me/inbox/unfollow` | The same body. Answers `{ unfollowed }`: false for a channel the caller didn't follow, and for a thread they had left already. A thread is left whether they followed it or not, so a channel they follow brings none of it. A channel the caller can't read is 403, followed or not |
 | GET | `/me/inbox/follows` | `{ follows, older }`: every channel the caller may read, then the caller's threads, the one followed last first, a page at a time (`limit`, `before`). Each is `{ channel }` or `{ thread }`, with `by` (`asked`, `posted`, or `mentioned`) and `at`, for a thread posted in the caller's newest post there |
 
 An inbox's events are `{ type: 'inbox.item', cursor, change, item }`, for an
@@ -4760,12 +4816,13 @@ and names `vb sources <word> events`.
   Session `following:<actor>` holds what decides what's theirs, which no
   cursor counts: the channels and threads they follow now (a thread because
   they posted in it, asked to, or were mentioned in it, whichever came last),
+  the threads they left,
   and how far the board's log has been gone through for them. Each inbox
   request first goes through the board's log from there to its head, 200
   events at a time, and looks at each post once. One of the reader's own
   follows its thread and reads their item for it up to itself. Any other is
   theirs when it mentions them, when they follow its thread, or when a channel
-  they follow covers it. One whose channel any token of the reader's actor may
+  they follow covers it and they haven't left its thread. One whose channel any token of the reader's actor may
   read now moves into `reader:<actor>` (`item.arrived`), with the time it was
   written, under an ID derived from the reader and the post, so two requests
   at once add it once. One none may is passed over, and nothing is kept of it.
@@ -4837,6 +4894,9 @@ their own inbox.
   posted in, but nothing its reader wrote.
 - A mention follows its thread for whoever it names, from that message on,
   until they unfollow it, and a later mention follows it again.
+- A thread its reader left stays out of their inbox in a channel they follow
+  too, one they never followed by itself included, while what's written
+  beside it arrives: a mention there arrives, and follows it again.
 - An item stays until it's removed: reading leaves it, what arrives next
   brings a removed one back, and after unfollowing only a mention does.
   Posting again follows again, and reads up to the post.
@@ -4904,8 +4964,6 @@ tests check.
   wait for is ready as it's made, unblocked, or reopened, with no
   `task.ready` in the log, so it reaches its `for` as assigned and no one
   after that.
-- An item says what its task did, and not who did it. A task's view has who
-  made it one (`by`), and not who assigned it or set what it waits for.
 - Whether more of a task should arrive: how it ended, for whoever made it,
   and a hold, for its owner.
 - A first request looks for where to start in messages as they read then, not

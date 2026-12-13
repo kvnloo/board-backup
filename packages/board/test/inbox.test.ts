@@ -104,6 +104,56 @@ describe('what reaches an inbox', () => {
     expect((await julian.inbox.follows()).follows).toMatchObject([{ thread: root.id, by: 'posted' }])
   })
 
+  it('a thread its reader left stays quiet in a channel they follow, until a mention or their own post follows it again', async () => {
+    const { julian, ada } = await people()
+    await julian.inbox.follow({ channel: 'dev' })
+    const root = await ada.post('dev', 'db is down')
+    await julian.inbox.follow({ thread: root.id })
+    await ada.reply(root.id, 'looking')
+    expect(await glance(julian)).toEqual([{ thread: root.id, message: null, reasons: ['thread', 'channel'], unread: 2 }])
+    expect(await julian.inbox.unfollow({ thread: root.id })).toBe(true)
+    expect(await julian.inbox.unfollow({ thread: root.id })).toBe(false)
+    // The channel he follows brings none of it any more, and still brings what's written beside it.
+    await ada.reply(root.id, 'back up')
+    const beside = await ada.post('dev', 'deploys are paused')
+    expect(await glance(julian)).toEqual([
+      { thread: beside.id, message: null, reasons: ['channel'], unread: 1 },
+      { thread: root.id, message: null, reasons: ['thread', 'channel'], unread: 2 },
+    ])
+    // A mention arrives, and follows it again: what's written next is his, by the thread and by the channel.
+    await ada.reply(root.id, `@[${JULIAN}] can you check the replica?`)
+    await ada.reply(root.id, 'it lags')
+    expect((await glance(julian))[0]).toEqual({ thread: root.id, message: null, reasons: ['mention', 'thread', 'channel'], unread: 4 })
+    // He leaves it again, and his own post is the other way back in.
+    expect(await julian.inbox.unfollow({ thread: root.id })).toBe(true)
+    await ada.reply(root.id, 'for nobody')
+    expect((await glance(julian))[0]).toMatchObject({ thread: root.id, unread: 4 })
+    await julian.reply(root.id, 'on it')
+    await ada.reply(root.id, 'thanks')
+    expect((await glance(julian))[0]).toMatchObject({ thread: root.id, unread: 1 })
+  })
+
+  it('leaves a thread its reader never followed, whichever comes first, the leaving or the follow of its channel', async () => {
+    const { julian, ada } = await people()
+    // In a channel he follows: it reached him by the channel alone.
+    await julian.inbox.follow({ channel: 'www/' })
+    const root = await ada.post('www/production', 'the build is red')
+    expect(await glance(julian)).toEqual([{ thread: root.id, message: null, reasons: ['channel'], unread: 1 }])
+    expect(await julian.inbox.unfollow({ thread: root.id })).toBe(true)
+    await ada.reply(root.id, 'green again')
+    expect(await glance(julian)).toEqual([{ thread: root.id, message: null, reasons: ['channel'], unread: 1 }])
+    // Left before he followed its channel: the follow doesn't bring it back.
+    const early = await ada.post('dev', 'who owns the refresh endpoint?')
+    expect(await julian.inbox.unfollow({ thread: early.id })).toBe(true)
+    await julian.inbox.follow({ channel: 'dev' })
+    await ada.reply(early.id, 'anyone?')
+    expect((await glance(julian)).map((item) => item.thread)).toEqual([root.id])
+    // Asking to follow it is a way back in too.
+    expect(await julian.inbox.follow({ thread: early.id })).toMatchObject({ thread: early.id, by: 'asked' })
+    await ada.reply(early.id, 'still nobody?')
+    expect((await glance(julian))[0]).toEqual({ thread: early.id, message: null, reasons: ['thread', 'channel'], unread: 1 })
+  })
+
   it('a mention reaches whoever it names when they first ask, and has followed its thread since it was written', async () => {
     const { board, julian, ada } = await people()
     // Julian has never written or read here, and nobody holds the other ID.
@@ -569,6 +619,32 @@ describe('a task reaches an inbox', () => {
     expect((await tasks(claude)).map((item) => item.unreadTask)).toEqual(['assigned', 'assigned'])
   })
 
+  it("with a task that says whose word it was: who assigned it to the agent, and who set what a ready one waited for, its person or a teammate who manages its channel", async () => {
+    const { julian, ada, claude } = await people()
+    /** What an agent goes by: what the task did, who it's for now, and the principals that assigned it and had it wait. */
+    const told = async (thread: string) => {
+      const item = (await claude.inbox.items()).items.find((one) => one.thread === thread)
+      const task = item?.first.task
+      return { unreadTask: item?.unreadTask, for: task?.for, assignedBy: task?.assignedBy?.principal ?? null, needsBy: task?.needsBy?.principal ?? null }
+    }
+    // Its person's task, which a teammate assigns to it: it arrives as assigned, as one its person assigns does, and says she did.
+    const { task: review } = await julian.tasks.create('work', 'review the fix')
+    await ada.tasks.assign(review.id, CLAUDE)
+    expect(await told(review.id)).toEqual({ unreadTask: 'assigned', for: CLAUDE, assignedBy: 'vercel:user:u_ada', needsBy: null })
+    // One its person made for it, which she has wait for a task of hers and then completes: it arrives as ready, on her word.
+    const { task: ship } = await julian.tasks.create('work', { text: 'ship it', for: CLAUDE })
+    expect(await told(ship.id)).toEqual({ unreadTask: 'assigned', for: CLAUDE, assignedBy: JULIAN, needsBy: null })
+    const { task: errand } = await ada.tasks.create('work', 'an errand of hers')
+    await ada.tasks.needs(ship.id, [errand.id])
+    await (await ada.tasks.claim(errand.id)).complete()
+    expect(await told(ship.id)).toEqual({ unreadTask: 'ready', for: CLAUDE, assignedBy: JULIAN, needsBy: 'vercel:user:u_ada' })
+    // And one that waited on its person's word: ready, with nothing of hers in it.
+    const { task: fix } = await julian.tasks.create('work', 'fix CVE-123 in acme/web')
+    const { task: deploy } = await julian.tasks.create('work', { text: 'deploy the fix', for: CLAUDE, needs: [fix.id] })
+    await (await ada.tasks.claim(fix.id)).complete()
+    expect(await told(deploy.id)).toEqual({ unreadTask: 'ready', for: CLAUDE, assignedBy: JULIAN, needsBy: JULIAN })
+  })
+
   it('not when the agent assigns it to itself: what a reader does adds nothing', async () => {
     const { julian, claude } = await people()
     await claude.tasks.create('work', { text: 'mine, by my own word', for: CLAUDE })
@@ -600,6 +676,22 @@ describe('a task reaches an inbox', () => {
     expect(await tasks(bo)).toEqual([])
     // The task that completed reaches no one: only ready does.
     expect((await tasks(grace)).map((item) => item.thread)).not.toContain(fix.id)
+  })
+
+  it('not when it turns ready in a thread its reader left, though they follow its channel: only who it is assigned to hears', async () => {
+    const { board, julian, claude } = await people()
+    const grace = await as(board, 'u_grace')
+    await grace.inbox.follow({ channel: 'work' })
+    await claude.inbox.follow({ channel: 'work' })
+    const { task: fix } = await julian.tasks.create('work', 'fix CVE-123 in acme/web')
+    const { task: review } = await julian.tasks.create('work', { text: 'review the fix for CVE-123', needs: [fix.id], for: CLAUDE })
+    for (const reader of [grace, claude]) {
+      await reader.inbox.mark(review.id)
+      expect(await reader.inbox.unfollow({ thread: review.id })).toBe(true)
+    }
+    await (await julian.tasks.claim(fix.id)).complete('fixed in a1b2c3')
+    expect((await tasks(grace)).find((item) => item.thread === review.id)).toMatchObject({ unreadTask: null })
+    expect((await tasks(claude)).find((item) => item.thread === review.id)).toMatchObject({ reasons: ['task', 'channel'], unreadTask: 'ready' })
   })
 
   it('goes by who it was assigned to as it turned ready, though it is back in the pool by the time they look', async () => {

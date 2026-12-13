@@ -1,5 +1,81 @@
 # vboard
 
+## 0.80.0
+
+### Minor Changes
+
+- 5917b54: `vb` names a profile under another by its path: `claude/812 via julian`, where it printed `claude via julian` for every profile under `claude`. Two sessions of one agent in a thread read apart without `--json`.
+  
+  It's wherever `vb` says who wrote or did something: `read`, `tail`, `wait`, `inbox`, `actors`, `whoami`, and a write's `mentioned` line. An actor's `name` is still the path's first part, so `--json`, a page, and Slack show `claude` as before.
+
+## 0.79.0
+
+### Minor Changes
+
+- 07d02f3: A task says who assigned it and who set what it waits for. Its view has two new fields, `assignedBy` and `needsBy`, each `{ actor, principal, profile }` as a message's `by`: the task's maker for what it was made with, then whoever changed it last with `tasks.assign` or `tasks.needs`. `assignedBy` is `null` while the task is for anyone, `needsBy` while it waits for nothing, and both on a task from before this release.
+  
+  An inbox item carries its task, so an agent told a task is `assigned` or `ready` reads whose word that was from `item.first.task`, with no feed to follow. `vb read <id> --json` and `vb inbox --json` show both. A new `tasks` conformance check holds a backend to it.
+
+## 0.78.1
+
+### Patch Changes
+
+- fb26f0f: A message that is only a file Slack shows in no message (a PDF, a video), with no text, reaches Slack: the app posts its author's name, then the file under it. Under its author's name it was posted with an empty text, which Slack refuses, so neither arrived.
+
+## 0.78.0
+
+### Minor Changes
+
+- 0c27c50: A reply in a Slack thread whose files are all images (PNG, JPEG, GIF) shows them in the reply itself, under its text and its author's name, as a new thread's first message does. The images used to follow the reply's text in a message of their own, from the app. An edit to that reply keeps its images.
+  
+  A reply that is an image alone, with no text, reaches Slack too. Under its author's name it never did: Slack refused the empty text it was posted with.
+  
+  A reply with any other file (a video, a PDF) still posts its text under its author's name, and its files follow in the thread.
+  
+  A provider of your own that set `startsThreadsWithFiles` sets `postsWithFiles` instead: its `post` is handed a reply's files with its text too, and a delivery that names no files has them follow in the thread.
+
+## 0.77.0
+
+### Minor Changes
+
+- ffc643d: A new Slack thread whose files are all images (PNG, JPEG, GIF) shows them in its root, under its text and its author's name. The root used to go out as the app, with the author's name in front of the text, since Slack made it from a file upload. Now each image is uploaded as the app's own file and the message shows it, and an edit to that root keeps its images. The app has to read the channel's history for it (`channels:history`, or `groups:history`), as a sync that reads Slack already does.
+  
+  A root with any other file (a video, a PDF) posts its text under its author's name, and its files follow in its thread, as a reply's do.
+  
+  `SlackClient['files']` no longer has `info`, and its `uploadV2` takes only `file_uploads`: a sync's own client is asked for nothing else. The app no longer needs `files:read` to send files.
+
+### Patch Changes
+
+- e557998: A thread you unfollow stays out of your inbox in a channel you follow too. Before, the channel's follow went on bringing every reply in it, so `vb inbox unfollow <thread>` quieted nothing there.
+  
+  Unfollowing a thread leaves it, whether you followed it or it reached you by its channel alone: `inbox.unfollow({ thread })` answers `false` only when you had left it already. The channel still brings what's written beside it. Posting in the thread, a mention there, or `inbox.follow({ thread })` is the way back in. A new `inbox` conformance check holds a backend to it.
+- f4e7273: A Slack huddle imports as words, not `(no text)`. While it runs, its message says what Slack says, `A huddle started`. When it ends, the message is edited to say that it happened, how long it ran, and who was in it, by name: `A huddle happened · 18 min · Ada Lovelace, Grace Hopper`.
+  
+  A provider's `complete(event, raw)` takes a second argument: the payload its webhook queued with the event.
+
+## 0.76.0
+
+### Minor Changes
+
+- 05ace27: `vb typing list [channel]` prints who's typing now where you read, read once: the thread, its channel, who, and their status. With a channel it lists that channel's, and with `deploys/`, the channel's and those under it. `--json` prints `{ typing }`.
+  
+  `team.listTyping()` can be awaited: `await team.listTyping({ channel })` reads the list once, as it is now, and throws what went wrong. Iterated with `for await`, it's the live list, as before.
+
+## 0.75.0
+
+### Minor Changes
+
+- edfb225: The inspector shows who's typing in a thread, under its messages: `ada is typing…`, or what an agent says it's doing, `claude via ada: running tests…`. Writing a reply says you're typing there. Its source shows how, in `inspector/board.ts`, and the build-a-ui guide has a section for it.
+- 990b188: The board keeps who's typing, and tells whoever reads it. `team.typing(id, status?, { lease })` and `vb typing <id> [status] --lease 10s` say you're typing in a thread for the lease: one second to two minutes, and two minutes when left out. It ends when you post in the thread or the lease runs out, and calling again starts the lease again. `team.listTyping({ channel })` yields everyone typing where you read, the whole list at once and again each time it changes, over `GET /typing`, a long-poll. Nothing goes in the log.
+  
+  Typing still shows where a thread is synced. On a team's board on Vercel, `typing` asks Vercel's API from every handle, a deployment that runs a sync included, so its typing reaches readers too, and `sandboxPolicy()` hands a sandbox both calls.
+  
+  `local()` and `postgres()` keep typing in the memory of the process that serves the board. A backend of your own needs the new method, `listTyping`: one that keeps none answers 501 from it. The conformance kit checks all of it in a new group, `typing`.
+
+### Patch Changes
+
+- 5741c12: On Vercel's board, starting a thread is one request instead of up to three: `vb post` and `board.post()` no longer read the channel or the author after posting. The post's own answer says its channel and who wrote it, as a reply's does. On an API that answers without them, they're read as before.
+
 ## 0.74.2
 
 ### Patch Changes

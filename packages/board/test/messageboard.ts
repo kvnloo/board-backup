@@ -102,7 +102,10 @@ type Task = {
   /** The actor its owner made it as: itself, or one of its profiles, which is held to the tasks it made. */
   by: string
   for: string | null
+  /** Who assigned it to `for`, and who set `needs`, as the API answers an actor: null for a task that's for anyone, or waits for nothing. */
+  assignedBy: Actor | null
   needs: string[]
+  needsBy: Actor | null
   epoch: number
   claim: { actor: string; until: number; hash: string; by: Actor } | null
   blocked: { kind: string | null; reason: string } | null
@@ -383,6 +386,7 @@ type Shared = {
   projectIdHandles: boolean
   unscopedSync: boolean
   tasks: boolean
+  taskAuthors: boolean
   /** False for an API without search, or a team it isn't turned on for: `POST /search` is 404 there, as any route it doesn't have is. */
   search: boolean
   /** Messages the search doesn't have yet, by ID, as Vercel's index trails its table: a test adds one, and deletes it once the index has caught up. */
@@ -566,9 +570,12 @@ function fakeBoard(shared: Shared, boardId: string) {
     return { events, cursor: at(from + taken.length), caughtUp: from + taken.length >= log.length }
   }
 
-  /** A task as every answer shows it: never its claim's token, or the hash kept of it. */
-  const showTask = ({ claim, completed: _completed, marked: _marked, ...task }: Task) => ({
+  /** An actor as a task keeps one: who they are, without the session their request named, or what it was narrowed to. */
+  const keptActor = ({ id, principal, profile }: Actor): Actor => ({ id, principal, ...(profile ? { profile } : {}) })
+  /** A task as every answer shows it: never its claim's token, or the hash kept of it. An API from before tasks said who assigned them answers neither field. */
+  const showTask = ({ claim, completed: _completed, marked: _marked, assignedBy, needsBy, ...task }: Task) => ({
     ...task,
+    ...(shared.taskAuthors ? { assignedBy, needsBy } : {}),
     needs: [...task.needs],
     claim: claim ? { actor: claim.actor, until: claim.until } : null,
     blocked: task.blocked ? { ...task.blocked } : null,
@@ -855,6 +862,9 @@ function fakeBoard(shared: Shared, boardId: string) {
     const last = toggles.findLast((toggle) => toggle.at < sequence)
     return !last?.on ? undefined : last.posted ? ('posted' as const) : last.mentioned ? ('mentioned' as const) : ('asked' as const)
   }
+  /** Whether an actor had left a thread by its message at `sequence`: their last turn before it was to leave. A channel they follow brings them nothing of it. */
+  const leftThread = (threadId: string, actorId: string, sequence = Number.POSITIVE_INFINITY) =>
+    threadFollows.get(threadId)?.get(actorId)?.toggles.findLast((toggle) => toggle.at < sequence)?.on === false
   /** The reader an ID names, as the grants match one: a person, a deployment, or an app. A workload's grants match claims only its token carries. */
   const readerNamed = (actorId: string): Who | null => {
     const [issuer, kind, ...rest] = principalOfId(actorId).split(':')
@@ -907,7 +917,7 @@ function fakeBoard(shared: Shared, boardId: string) {
     for (const [actorId, { toggles }] of threadFollows.get(thread.id) ?? []) if (followsThread(toggles, message.sequence)) reaches(actorId, 'thread')
     const parts = channel.split('/')
     for (const name of [channel, ...parts.map((_, i) => `${parts.slice(0, i + 1).join('/')}/`)])
-      for (const [actorId, since] of channelFollows.get(name) ?? []) if (since < message.createdAt) reaches(actorId, 'channel')
+      for (const [actorId, since] of channelFollows.get(name) ?? []) if (since < message.createdAt && !leftThread(thread.id, actorId, message.sequence)) reaches(actorId, 'channel')
     for (const [actorId, reasons] of reach) {
       if (!grantsLetRead(actorId, channel)) continue
       const reader = readerOf(actorId)
@@ -953,7 +963,7 @@ function fakeBoard(shared: Shared, boardId: string) {
     if (news === 'ready') {
       for (const [actorId, { toggles }] of threadFollows.get(thread.id) ?? []) if (followsThread(toggles, last + 1)) reaches(actorId, 'thread')
       const parts = channel.split('/')
-      for (const name of [channel, ...parts.map((_, i) => `${parts.slice(0, i + 1).join('/')}/`)]) for (const [actorId, since] of channelFollows.get(name) ?? []) if (since <= now()) reaches(actorId, 'channel')
+      for (const name of [channel, ...parts.map((_, i) => `${parts.slice(0, i + 1).join('/')}/`)]) for (const [actorId, since] of channelFollows.get(name) ?? []) if (since <= now() && !leftThread(thread.id, actorId)) reaches(actorId, 'channel')
     }
     for (const [actorId, reasons] of reach) {
       if (!grantsLetRead(actorId, channel)) continue
@@ -1176,7 +1186,8 @@ function fakeBoard(shared: Shared, boardId: string) {
       const how = followsThread(follow.toggles)
       const at = Math.max(thread.messageCount, follow.toggles.at(-1)?.at ?? 0)
       if (found[2]) {
-        if (!how) return { unfollowed: false }
+        // Leaving is a turn of its own for a thread they never followed too: false only when they had left it already.
+        if (follow.toggles.at(-1)?.on === false) return { unfollowed: false }
         follow.toggles.push({ at, on: false })
         delete follow.listedAt
         return { unfollowed: true }
@@ -1497,7 +1508,7 @@ function fakeBoard(shared: Shared, boardId: string) {
   function makeTask(thread: Thread, actor: Actor, checked: ReturnType<typeof checkedTask>, operationId: unknown) {
     // One that needs others waits as it's made, always: when they have all completed already, its `task.ready` follows
     // in the same write, before its claim. One that needs none is ready as it's made, with no `task.ready`.
-    thread.task = { state: checked.needs.length > 0 ? 'waiting' : 'ready', owner: checked.owner, by: actor.id, for: checked.for, needs: checked.needs, epoch: 0, claim: null, blocked: null, result: null, reason: null }
+    thread.task = { state: checked.needs.length > 0 ? 'waiting' : 'ready', owner: checked.owner, by: actor.id, for: checked.for, assignedBy: checked.for === null ? null : keptActor(actor), needs: checked.needs, needsBy: checked.needs.length > 0 ? keptActor(actor) : null, epoch: 0, claim: null, blocked: null, result: null, reason: null }
     taskEvent(thread, 'task.made', actor, undefined, operationId)
     if (checked.for !== null) taskArrived(thread, 'assigned', actor.id)
     ready(thread, actor, operationId, { own: true })
@@ -1970,6 +1981,7 @@ function fakeBoard(shared: Shared, boardId: string) {
         lapse()
         if (task.for !== to) {
           task.for = to
+          task.assignedBy = to === null ? null : keptActor(actor)
           taskEvent(thread, 'task.assigned', actor, from, op)
           if (to !== null) taskArrived(thread, 'assigned', actor.id)
         }
@@ -1991,6 +2003,7 @@ function fakeBoard(shared: Shared, boardId: string) {
           // It waits for them from this write, and its `task.ready` follows in it when they have all completed: with
           // none it's ready, and one held for a person stays held.
           task.needs = needs
+          task.needsBy = needs.length > 0 ? keptActor(actor) : null
           if (task.state !== 'blocked') task.state = needs.length > 0 ? 'waiting' : 'ready'
           taskEvent(thread, 'task.needs_changed', actor, from, op)
           ready(thread, actor, op, { own: true })
@@ -2726,8 +2739,8 @@ function fakeBoard(shared: Shared, boardId: string) {
 
   /** The reads that answer the actors they name with `with=actors`: threads, messages, a channel's changes, and who's typing. */
   const NAMING = /^\/(threads|messages|changes|typing|messages\/[^/]+|threads\/[^/]+\/messages)$/
-  /** A thread's messages: a post there is a reply. */
-  const REPLY = /^\/threads\/[^/]+\/messages$/
+  /** Where a post goes: the threads, where it starts one, and a thread's messages, where it's a reply. */
+  const POSTS = /^\/threads(\/[^/]+\/messages)?$/
   /** Everyone a read's answer names: who started each thread and wrote its messages, and who each change is by. */
   const namedIn = (read: { threads?: any[]; thread?: any; messages?: any[]; message?: any; events?: any[]; typing?: any[] }): Actor[] => [
     ...(read.threads ?? (read.thread ? [read.thread] : [])).flatMap((t) => [t.createdBy, ...[t.lastMessage, t.rootMessage, t.latestMessage].flatMap((m) => (m ? [m.createdBy] : []))]),
@@ -2881,16 +2894,16 @@ function fakeBoard(shared: Shared, boardId: string) {
     let found: RegExpExecArray | null
 
     if (url.searchParams.has('with')) {
-      // A reply answers the actors it names whichever API this is: Vercel's takes `with` on a post, and board's client asks every reply for them.
-      const reply = method === 'POST' && version === 1 && REPLY.test(rest)
+      // A post answers the actors it names whichever API this is: Vercel's takes `with` on a post, and board's client asks every post for them.
+      const posting = method === 'POST' && version === 1 && POSTS.test(rest)
       // An API from before `with=actors` takes no `with` on a read, as no route that names nobody does, and no other parameter it doesn't know.
-      if (!reply && (!shared.inlineActors || method !== 'GET' || version !== 1 || !NAMING.test(rest))) throw new Refused(400, 'invalid_request', 'Invalid request: should NOT have additional property `with`.')
+      if (!posting && (!shared.inlineActors || method !== 'GET' || version !== 1 || !NAMING.test(rest))) throw new Refused(400, 'invalid_request', 'Invalid request: should NOT have additional property `with`.')
       if (url.searchParams.get('with') !== 'actors') throw new Refused(400, 'invalid_request')
       const plain = new URL(url)
       plain.searchParams.delete('with')
       const read = (await route(method, rest, plain, body, actor, signal, version)) as Record<string, unknown>
       // An answer of IDs alone names nobody.
-      if (reply && !('text' in (read.message as object))) return read
+      if (posting && !('text' in (read.message as object))) return read
       // Each one once, as the actors route answers them by ID: one it has no view of is left out.
       // An API that names who the messages mention names them after the ones the answer names.
       const named = [...namedIn(read).map(({ id }) => id), ...(shared.mentionNames ? mentionedIn(read) : [])]
@@ -2999,12 +3012,21 @@ function fakeBoard(shared: Shared, boardId: string) {
     if (method === 'POST' && rest === '/threads') {
       // A post is a post: what starts a thread as a task is the task routes' to take.
       if (body.task !== undefined) throw new Refused(400, 'invalid_request', 'A post takes no task.')
+      // It answers its thread's channel with `include=channel`, as a reply does, to a caller who reads it.
+      const include = url.searchParams.get('include')
+      if (include !== null && include !== 'channel') throw new Refused(400, 'invalid_request')
+      const inChannel = <T extends { thread: { id: string } }>(answer: T) => {
+        const { channelId } = threadAt(answer.thread.id)
+        return include === 'channel' && mayRead(actor, channelId) ? { ...answer, channel: channelAt(channelId) } : answer
+      }
       const again = repeat(actor, body.clientId)
-      if (again) return again
-      return once(actor, body.operationId, () => {
-        const { thread, message } = startThread(actor, body, () => null, () => {})
-        return { thread: showThread(thread), message: show(message) }
-      })
+      if (again) return inChannel(again)
+      return inChannel(
+        once(actor, body.operationId, () => {
+          const { thread, message } = startThread(actor, body, () => null, () => {})
+          return { thread: showThread(thread), message: show(message) }
+        }),
+      )
     }
     if ((found = /^\/messages\/([^/]+)$/.exec(rest)) && method === 'GET') {
       const id = /^msg_([0-9a-f-]{36})_([1-9]\d*)$/.exec(decodeURIComponent(found[1]!))
@@ -3551,6 +3573,8 @@ export function fakeMessageboard(
     unscopedSync?: boolean
     /** `false`: an API that serves no task routes, as Vercel's did before its threads carried tasks. Each is its 404, as any route it doesn't have is. */
     tasks?: boolean
+    /** `false`: an API from before a task said who assigned it and who set what it waits for. Its tasks carry neither field. */
+    taskAuthors?: boolean
     /** True for a team whose plan holds only its own board, as Hobby's does: making another is 400 `too_many_boards`. */
     oneBoard?: boolean
     /** `false`: an API without search, or a team it isn't turned on for, whose `POST /search` is 404. */
@@ -3598,6 +3622,7 @@ export function fakeMessageboard(
     projectIdHandles: options.projectIdHandles ?? false,
     unscopedSync: options.unscopedSync ?? false,
     tasks: options.tasks ?? true,
+    taskAuthors: options.taskAuthors ?? true,
     search: options.search ?? true,
     unindexed: new Set(),
     unshown: new Set(),

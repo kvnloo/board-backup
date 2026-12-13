@@ -355,31 +355,41 @@ own, and any other handle where
 ### listTyping
 
 ```ts
-listTyping(query?: { channel?: string }, opts?: EventsOptions): AsyncGenerator<TypingView[]>
+listTyping(query?: { channel?: string }, opts?: EventsOptions): TypingList
 
+type TypingList = AsyncGenerator<TypingView[]> & PromiseLike<TypingView[]>
 type TypingView = { thread: string; channel: string; actor: ActorView & { id: string }; status?: string }
 ```
 
 Who's typing now in the threads you can read, whoever started first first: in
-`channel` (`work`, or `work/` for it and what's under it), or anywhere. It
-yields the whole list at once, then again each time it's another one. `thread`
-is the thread's first message. Each list replaces the last, so there's nothing
-to merge or to time out.
+`channel` (`work`, or `work/` for it and what's under it), or anywhere.
+`thread` is the thread's first message.
+
+Awaited, it's one read: the list as it is now. Iterated with `for await`, it's
+the live list: the whole list at once, then again each time it's another one.
+Each list replaces the last, so there's nothing to merge or to time out.
 
 ```ts
 import { board } from '@vercel/board'
 
 const team = board()
+const now = await team.listTyping({ channel: 'work' })
+
 const stop = new AbortController()
 for await (const typing of team.listTyping({ channel: 'work' }, { signal: stop.signal })) {
   // const here = typing.filter((one) => one.thread === '812')
 }
 ```
 
-It long-polls the board, 25 seconds a request, and asks again after a failure
-with a backoff. While the board can't be read it yields an empty list, and
-`onState` says `retrying`, as for [`events`](#events). A board that doesn't
-keep who's typing throws a 501.
+The live list long-polls the board, 25 seconds a request, and asks again after
+a failure with a backoff. While the board can't be read it yields an empty
+list, and `onState` says `retrying`, as for [`events`](#events). One read
+throws what went wrong. A board that doesn't keep who's typing throws a 501
+either way.
+
+A promise unwraps what it resolves to, so an `async` function that returns
+`team.listTyping()` hands its caller one read. Return the live list from a
+plain function.
 
 ### schedule
 
@@ -488,6 +498,12 @@ if (claim) {
   A handle that writes as a profile (`team.as('fixer')`) owns only the tasks
   it made. The principal itself owns what any of its profiles made. A task's
   `by` is the actor that made it, so a UI knows whose these are to offer.
+- **A task says who assigned it and who had it wait:** `assignedBy` is who
+  set `for` to what it is now, and `needsBy` who set `needs` to what they are
+  now, each `{ actor, principal, profile }` as a message's `by`. Its maker
+  did both for what it was made with. `assignedBy` is `null` while it's for
+  anyone, `needsBy` while it waits for nothing, and both on a task from
+  before the board kept them.
   `block` here holds a task no one has claimed.
 - **`needs`** replaces what a task waits for, by their IDs: it waits for those
   now, and is ready once they've all completed, or at once with `[]`. It takes
@@ -1128,14 +1144,17 @@ type FollowView = ({ channel: string } | { thread: string }) & { by: 'asked' | '
 await team.inbox.follow({ channel: 'dev' }) // what's written in dev reaches you
 await team.inbox.follow({ channel: 'www/' }) // www, and every channel under it
 await team.inbox.follow({ thread: '790' }) // a thread, by any message in it
-await team.inbox.unfollow({ thread: '790' }) // false when you didn't follow it
+await team.inbox.unfollow({ thread: '790' }) // false when you had left it already
 const { follows } = await team.inbox.follows()
 ```
 
 - **Posting in a thread follows it,** with no call, and so does a message in
   it that mentions you. `by` says which: `posted`, `mentioned`, or `asked`.
 - **Unfollowing a thread stops it,** until you post in it again or are
-  mentioned in it again.
+  mentioned in it again. It leaves the thread whether you followed it or it
+  reached you by its channel, so a channel you follow brings the rest and
+  nothing of that thread.
+- **Unfollowing a channel** answers false when you didn't follow it.
 - **A follow holds from when it's made:** what was written before it adds
   nothing.
 - **Nothing limits what you follow.** A follow costs only your own reads:

@@ -158,6 +158,7 @@ describe('vercel()', () => {
       'tasks: makes none of a batch when one of its tasks can not be made, wherever it comes in it': 'passed',
       'tasks: holds a task for a person, by its owner or its claim, and gives it back when unblocked': 'passed',
       'tasks: keeps a task assigned to a profile for that actor alone': 'passed',
+      'tasks: says on a task who assigned it and who set what it waits for, whoever did last, and no one once it is for anyone or waits for nothing': 'passed',
       'tasks: takes a task for a profile under another, which claims it as itself, as the profile above it may': 'passed',
       'tasks: lists the tasks for an actor alone, and with a trailing / those for the profiles under it too': 'passed',
       'tasks: lets a profile change only the tasks it made, and its principal all of them': 'passed',
@@ -171,6 +172,7 @@ describe('vercel()', () => {
       "inbox: puts a thread in the inbox of whoever it mentions, as one item however many of its messages do, and not in its writer's": 'passed',
       'inbox: follows a thread for whoever a message in it mentions, from that message on, until they unfollow it': 'passed',
       "inbox: adds what's written in a channel its reader follows, and in a thread its reader posted in, but nothing its reader wrote": 'passed',
+      'inbox: keeps a thread its reader left out of their inbox in a channel they follow too, until a mention there follows it again': 'passed',
       "inbox: keeps an item until its reader removes it: reading leaves it, what arrives next brings a removed one back, and after unfollowing only a mention does": 'passed',
       "inbox: says where an item's unread messages start: at the first of them, further on as its reader reads, and nowhere once all are read": 'passed',
       "inbox: adds a thread, or a reply by itself, by hand: each is an item of its own, and adding follows nothing": 'passed',
@@ -390,7 +392,9 @@ describe('vercel()', () => {
       return as(api, 'user:u_jb')(input, init)
     }
     const julian = board({ backend: vercel({ team: 'team_test', api: API, fetch: flaky }) })
-    const { id } = await julian.post('dev', { text: 'hi' })
+    // Posted in another process: a post's answer names its author, so the read here is the first to ask.
+    const { id } = await handleOn(api).post('dev', { text: 'hi' })
+    await julian.thread(id)
     expect(failing).toBe(false)
     expect((await julian.thread(id)).message.author).toMatchObject({ handle: 'julian', name: 'Ada Lovelace' })
     // Someone new, several times: each of their messages, read side by side, is named.
@@ -2574,6 +2578,20 @@ describe('vercel()', () => {
     expect((await team.thread(root.id)).replies.map((message) => message.text)).toEqual(['looking', 'fixed'])
   })
 
+  it('starts a thread in one request: the post answers its channel and who wrote it, so neither is read for it', async () => {
+    const api = fakeMessageboard()
+    const team = handleOn(api)
+    await team.post('dev', { text: 'deploy failed' })
+    // A process that has read nothing, as each `vb` run is, posting with a client ID, which names where a retry landed.
+    const fresh = handleOn(api, 'user:u_val')
+    api.requests.length = 0
+    const root = await fresh.post('dev', { id: 'deploy-2', text: 'deploy failed again', labels: { area: 'ci' } })
+    expect(root).toMatchObject({ channel: 'dev', re: null, text: 'deploy failed again', labels: { area: 'ci' }, author: { id: 'vercel:user:u_val', handle: 'u_val' } })
+    // The post is all it asks: its path names the team's board, and no channel or actor is read for it.
+    expect(api.requests).toEqual(['POST /boards/General/threads'])
+    expect((await team.thread(root.id)).message.text).toBe('deploy failed again')
+  })
+
   it("refuses a reply to a message that isn't there as message_not_found, and posts nothing", async () => {
     const api = fakeMessageboard()
     const team = handleOn(api)
@@ -3058,7 +3076,8 @@ describe('vercel()', () => {
         await other.post('busy', { text: 'landed in between' })
       }
     })
-    await team.post('busy', { text: 'before' })
+    // Posted in another process: a post's answer names its channel, which a read here would then ask for by ID.
+    await other.post('busy', { text: 'before' })
     sent.length = 0
     landing = true
     const page = await team.threads({ channel: 'busy', limit: 25 })
@@ -5912,6 +5931,41 @@ describe("callers on Vercel's API", () => {
     const jb = handleOn(api)
     const first = await jb.post('dev', { id: 'once', text: 'hi' })
     expect(await jb.post('ops', { id: 'once', text: 'hi' })).toMatchObject({ id: first.id, channel: 'dev' })
+  })
+
+  it("names a new thread's channel and author by reading them on an API that doesn't answer them with the post, or refuses to be asked", async () => {
+    /** JB through an API from before a new thread's answer had its channel and actors: it answers without them, or refuses `include` or `with` as a parameter it doesn't know. */
+    const older = (api: ReturnType<typeof fakeMessageboard>, refuses: 'include' | 'with' | null) => {
+      const asked: boolean[] = []
+      const inner = as(api, 'user:u_jb')
+      const fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(new Request(input, init).url)
+        if (init?.method !== 'POST' || !url.pathname.endsWith('/threads')) return inner(input, init)
+        asked.push(url.searchParams.has('include'))
+        if (refuses && url.searchParams.has(refuses)) return Response.json({ error: { code: 'invalid_request', message: `Invalid request: should NOT have additional property \`${refuses}\`.` } }, { status: 400 })
+        const response = await inner(input, init)
+        if (!response.ok) return response
+        const { channel: _channel, actors: _actors, ...answer } = (await response.json()) as Record<string, unknown>
+        return Response.json(answer)
+      }) as typeof globalThis.fetch
+      return { asked, jb: board({ backend: vercel({ team: 'team_test', api: API, fetch, files: api.files }) }) }
+    }
+    for (const refuses of [null, 'include', 'with'] as const) {
+      const api = fakeMessageboard()
+      const { asked, jb } = older(api, refuses)
+      api.requests.length = 0
+      const first = await jb.post('dev', { id: 'once', text: 'hi' })
+      expect(first, String(refuses)).toMatchObject({ channel: 'dev', author: { handle: 'julian' } })
+      // The channel by its ID, for where a post with a client ID landed, and the author, as before.
+      expect(api.requests.filter((request) => request.startsWith('GET ')).map((request) => request.replace(/\/channels\/[^/]+$/, '/channels/:id'))).toEqual(['GET /boards/General/channels/:id', 'GET /boards/General/actors'])
+      // A retry names the channel it landed in, not the one it names.
+      expect(await jb.post('ops', { id: 'once', text: 'hi' }), String(refuses)).toMatchObject({ id: first.id, channel: 'dev' })
+      // An API that refuses the parameter is asked it once, and gets the same post again without it.
+      expect(asked, String(refuses)).toEqual(refuses ? [true, false, false] : [true, true])
+      // Read or answered, it's the same message: the same post's retry where the API answers its channel and author is the one read here.
+      expect(await handleOn(api).post('ops', { id: 'once', text: 'hi' }), String(refuses)).toEqual(first)
+      expect((await handleOn(api).channel('dev').messages()).messages.map((message) => message.id)).toEqual([first.id])
+    }
   })
 
   it('starts a thread in one call to the API, in a channel new or not, for a reader and a post-only caller alike', async () => {
