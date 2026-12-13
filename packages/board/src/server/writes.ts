@@ -22,7 +22,7 @@ import type { Via, WriteOrigin } from './origin.ts'
 export type { SyncTarget }
 
 import type { Identity } from './backend.ts'
-import type { Brought, Renaming } from './trust.ts'
+import type { Renaming } from './trust.ts'
 export type { Identity }
 
 /** A piece of the board's own deployment, writing as `actor` with full access. */
@@ -38,11 +38,14 @@ export type WriteContext = {
   session: BoardSession
   /** The board's tables, where writes check what they write to. */
   reads: BoardReads
-  /** The board's grants, as a rename keeps a channel's access through them: a board without them renames the channel alone. */
+  /**
+   * The board's grants, as a rename keeps a channel's access through them: `rename` appends
+   * `events`, which move the channel, only while the board's last index is `index`, with the
+   * grants' lines for its new path in the same write. A board without them renames the channel
+   * alone.
+   */
   grants?: {
-    renaming(identity: Identity, rename: Renaming): Promise<Brought>
-    renamed(identity: Identity, rename: Renaming): Promise<void>
-    unrenamed(identity: Identity, brought: Brought): Promise<void>
+    rename(identity: Identity, rename: Renaming, index: number, events: Events): ReturnType<BoardSession['append']>
   }
 }
 
@@ -911,9 +914,8 @@ export async function writeChannel(ctx: WriteContext, input: { identity: Identit
  *
  * The channel keeps its access: grants name paths, so the lines that decided it are written at
  * its new one, by `renamedGrants`' rule (409 `channel_granted` where it couldn't keep it). Grants
- * are a log of their own, so it's three writes, in the order that never opens the channel: the
- * new path's lines, then the channel, then the old path's lines out. Lines written for a channel
- * that didn't move after all are taken back; a failure part way leaves a line too many.
+ * are a log of their own, and both logs take the rename in one write or neither does: the
+ * channel is never at a path without its lines.
  */
 export async function writeRename(ctx: WriteContext, input: { identity: Identity; from: string; to: string }): Promise<{ channel: Channel }> {
   const { access } = input.identity.principal
@@ -931,36 +933,19 @@ export async function writeRename(ctx: WriteContext, input: { identity: Identity
     const others = paths.filter((path) => path !== from && path !== to)
     return { from: others.some((path) => path.startsWith(`${from}/`)), to: others.some((path) => path.startsWith(`${to}/`)) }
   }
-  const brought: Brought = []
-  /** Takes back the new path's lines a look wrote, for a channel that didn't move on them. */
-  const takeBack = async () => {
-    if (brought.length === 0) return
-    await ctx.grants!.unrenamed(input.identity, brought)
-    brought.length = 0
-  }
   const { channel, rows } = await whileHeadMoves(async () => {
-    // A look after one the board moved on under starts as that one did, without its lines: the
-    // rule then sees a channel made under the new path since, which they'd reach.
-    await takeBack()
     const { state, index } = await ctx.session.state(channelsReducer, { through: 'latest' })
     const found = own(state.byPath, from)
     if (!found) throw new HttpError(404, 'channel_not_found', `no channel ${from}`)
     if (own(state.byPath, to)) throw new HttpError(409, 'channel_exists', `${to} is a channel already`)
-    // Its lines at the new path first, so the channel is never there without them.
-    if (ctx.grants) brought.push(...(await ctx.grants.renaming(input.identity, { from, to, under: under(Object.keys(state.byPath)) })))
-    // Only while nothing has landed since it looked: a post in the channel, or a channel made at its new path.
-    return { channel: { ...found, path: to }, rows: await appendIfLast(ctx.session, index, events) }
-  }).catch(async (error: unknown) => {
-    // What the caller hears is why it didn't move: a line left behind here closes nothing that's there.
-    await takeBack().catch(() => undefined)
-    throw error
+    // Only while nothing has landed since it looked: a post in the channel, a channel made at
+    // its new path, or, with its grants' lines, a grant.
+    const rows = ctx.grants
+      ? await ctx.grants.rename(input.identity, { from, to, under: under(Object.keys(state.byPath)) }, index, events)
+      : await appendIfLast(ctx.session, index, events)
+    return { channel: { ...found, path: to }, rows }
   })
   await untilApplied(ctx, rows)
-  if (ctx.grants) {
-    // As the channels are now: one made under its old path since keeps that path's lines.
-    const { state } = await ctx.session.state(channelsReducer, { through: 'latest' })
-    await ctx.grants.renamed(input.identity, { from, to, under: under(Object.keys(state.byPath)) })
-  }
   return { channel }
 }
 

@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash } from 'node:crypto'
 import type { z } from 'zod'
 import { A2Error, idempotentId, reducer } from 'experimental-a2'
-import { consumer, createServer, type A2Scheduler, type ConsumerContext } from 'experimental-a2/server'
+import { appendTogether, consumer, createServer, type A2Scheduler, type ConsumerContext } from 'experimental-a2/server'
 import { boardContract, inboxContract, INBOXES_SESSION, inboxSession, SCHEDULES_SESSION, type InboxEvent } from '../contract/contract.ts'
 import { BOARD_SESSION, type BoardEvent, type BoardEvents } from '../contract/events.ts'
 import { createTrust } from './trust.ts'
@@ -310,11 +310,15 @@ function build(options: A2Options, binding: BoardBinding) {
   const writes: WriteContext = {
     session,
     reads,
-    // The board's grants, made below: a rename writes a channel's lines at its new path through them.
+    // The board's grants, made below, are a session of their own in the same log: a rename moves
+    // the channel and its grants' lines in one write to both.
     grants: {
-      renaming: (identity, rename) => access.renaming(identity, rename),
-      renamed: (identity, rename) => access.renamed(identity, rename),
-      unrenamed: (identity, brought) => access.unrenamed(identity, brought),
+      rename: async (identity, rename, index, events) => {
+        const lines = await access.renameLines(identity, rename)
+        if (!lines) return session.append.ifLastIndex(index, ...events)
+        const [, rows] = await appendTogether(lines, { server, sessionId: BOARD_SESSION, ifLastIndex: index, events })
+        return rows
+      },
     },
   }
 

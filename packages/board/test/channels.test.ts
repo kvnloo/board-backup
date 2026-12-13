@@ -320,19 +320,27 @@ describe('renaming a channel', () => {
   })
 
   /**
-   * `closed()`, on a store where `write` runs just before a rename's own event is appended, each
-   * time or only the first: between the rename's look at the board, lines written, and its move.
+   * `closed()`, on a store where `write` runs just before a rename's own write lands, each time
+   * or only the first: between the rename's look at the board and its grants, and its move.
    */
   async function closedWith(write: (board: ReturnType<typeof testBoard>) => Promise<unknown>, { once = true } = {}) {
     const store = memory()
-    const append = store.log.append.bind(store.log)
     const state = { ran: 0 }
+    const between = async (events: readonly { type: string }[]) => {
+      if (!events.some((event) => event.type === 'channel.renamed') || (once && state.ran > 0)) return
+      state.ran += 1
+      await write(board)
+    }
+    // A rename is one write: to the board's log alone, or to it and the grants' together.
+    const append = store.log.append.bind(store.log)
     store.log.append = async (session, events, options) => {
-      if (events.some((event) => event.type === 'channel.renamed') && !(once && state.ran > 0)) {
-        state.ran += 1
-        await write(board)
-      }
+      await between(events)
       return append(session, events, options)
+    }
+    const together = store.log.appendTogether!.bind(store.log)
+    store.log.appendTogether = async (writes) => {
+      await between(writes.flatMap(({ events }) => events))
+      return together(writes)
     }
     const board = testBoard({ store })
     const julian = caller(board.fetch, await personToken())
@@ -343,29 +351,33 @@ describe('renaming a channel', () => {
     return { board, julian, ada, mine, lock, root, state }
   }
 
-  it("writes the new path's lines before the channel moves, so it's never there without them", async () => {
+  it("moves the channel and its lines in one write: no line is written ahead of it, and none is left behind", async () => {
     let lines: unknown[] = []
     const { board, julian, mine, lock } = await closedWith(async (board) => {
       const now = await cans(board)
       lines = [now[mine.id], now[lock.id]]
     })
     expect((await julian('POST', '/channels/rename', { from: 'security', to: 'vault' })).status).toBe(200)
-    // As the channel moved, it was closed at both paths. Then only where it is.
-    expect(lines).toEqual([{ 'security/': 'all', 'vault/': 'all' }, { 'security/': [], 'vault/': [] }])
+    // Until the channel moved, its grants were as they were. Then it's closed where it is, and nowhere else.
+    expect(lines).toEqual([{ 'security/': 'all' }, { 'security/': [] }])
     const now = await cans(board)
     expect([now[mine.id], now[lock.id]]).toEqual([{ 'vault/': 'all' }, { 'vault/': [] }])
   })
 
-  it("leaves the old path's lines where whoever renamed can no longer take them out, shut out of a spot under it in between", async () => {
+  it('decides again on a grant written between its look and its move: one that shuts the renamer out of a spot under it refuses the rename', async () => {
     const shutOut = { principals: [{ kind: 'user' as const, userId: 'u_julian' }], can: { 'security/audit/': [] } }
-    const { board, julian, mine, lock } = await closedWith((board) => board.createGrant(shutOut))
-    expect((await julian('POST', '/channels/rename', { from: 'security', to: 'vault' })).status).toBe(200)
-    // The channel moved with its lines. The old ones reach a spot that's no longer his to change, so they stay: a path closed, and none opened.
+    const { board, julian, ada, mine, lock, root, state } = await closedWith((board) => board.createGrant(shutOut))
+    const refused = await julian('POST', '/channels/rename', { from: 'security', to: 'vault' })
+    expect(state.ran).toBe(1)
+    // The lines reach a spot that's no longer his to change, so nothing moves: no channel, and no line.
+    expect([refused.status, refused.body.error.code]).toEqual([403, 'forbidden'])
     const now = await cans(board)
-    expect([now[mine.id], now[lock.id]]).toEqual([{ 'security/': 'all', 'vault/': 'all' }, { 'security/': [], 'vault/': [] }])
+    expect([now[mine.id], now[lock.id]]).toEqual([{ 'security/': 'all' }, { 'security/': [] }])
+    expect((await julian('GET', `/messages/${root.id}`)).body.message.channel).toBe('security')
+    expect((await ada('GET', `/messages/${root.id}`)).status).toBe(404)
   })
 
-  it('refuses, and takes its lines back, when a channel is made under the new path between its look and its move', async () => {
+  it('refuses, with no line written, when a channel is made under the new path between its look and its move', async () => {
     const { board, julian, ada, mine, lock, root, state } = await closedWith((board) => board.post('vault/x', 'made in between'))
     const refused = await julian('POST', '/channels/rename', { from: 'security', to: 'vault' })
     expect(state.ran).toBe(1)
@@ -377,7 +389,7 @@ describe('renaming a channel', () => {
     expect([now[mine.id], now[lock.id]]).toEqual([{ 'security/': 'all' }, { 'security/': [] }])
   })
 
-  it('takes its lines back when the board keeps changing under it, and says to try again', async () => {
+  it('says to try again when the board keeps changing under it, with no line written', async () => {
     // Something lands before each try, so none of them does.
     const { board, julian, ada, mine, lock, root, state } = await closedWith((board) => board.post('ops', 'busy'), { once: false })
     const refused = await julian('POST', '/channels/rename', { from: 'security', to: 'vault' })
@@ -389,7 +401,7 @@ describe('renaming a channel', () => {
     expect((await julian('GET', `/messages/${root.id}`)).body.message.channel).toBe('security')
   })
 
-  it('takes back the lines of a rename that lost to another, so only one path is closed', async () => {
+  it('closes only the path of the rename that won, of several asked at once', async () => {
     const { board, julian, ada, mine, lock, root } = await closed()
     const answers = await Promise.all(['a', 'b', 'c'].map((to) => julian('POST', '/channels/rename', { from: 'security', to })))
     expect(answers.map((answer) => answer.status).sort()).toEqual([200, 404, 404])
@@ -399,6 +411,20 @@ describe('renaming a channel', () => {
     expect((await ada('GET', `/messages/${root.id}`)).status).toBe(404)
     // The paths that lost are as open as before.
     for (const to of ['a', 'b', 'c'].filter((to) => to !== path)) expect((await ada('POST', '/channels', { path: to })).status).toBe(201)
+  })
+
+  it('keeps a private channel closed when the same rename lands between its look and its move', async () => {
+    const { board, julian, ada, mine, lock, root, state } = await closedWith((board) => board.renameChannel('security', 'vault'))
+    // The lock names a second path, so it stays a grant whichever of its lines goes.
+    await board.updateGrant(lock.id, { can: { 'security/': [], 'elsewhere/': [] } })
+    const lost = await julian('POST', '/channels/rename', { from: 'security', to: 'vault' })
+    expect(state.ran).toBe(1)
+    // The one in between moved it: this one finds no channel to rename, and changes no line.
+    expect([lost.status, lost.body.error.code]).toEqual([404, 'channel_not_found'])
+    const now = await cans(board)
+    expect([now[mine.id], now[lock.id]]).toEqual([{ 'vault/': 'all' }, { 'vault/': [], 'elsewhere/': [] }])
+    expect((await ada('GET', `/messages/${root.id}`)).status).toBe(404)
+    expect((await julian('GET', `/messages/${root.id}`)).body.message.channel).toBe('vault')
   })
 
   it('keeps a thread whole when replies are written as its channel is renamed', async () => {

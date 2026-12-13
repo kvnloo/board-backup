@@ -378,8 +378,6 @@ const withCans = (grants: readonly StoredGrant[], changes: readonly { id: string
 
 /** A channel's rename, as the grants see it: its paths, and whether another channel is under each. */
 export type Renaming = { from: string; to: string; under: { from: boolean; to: boolean } }
-/** The lines a rename wrote for a channel's new path, each by its grant: what's taken back when the channel doesn't move. */
-export type Brought = { id: string; pattern: string }[]
 
 /**
  * Why a channel can't keep its access through a rename, as a board answers it: 409
@@ -431,7 +429,8 @@ export function createTrust(options: {
 }) {
   const logins = () => options.logins?.() ?? false
   const accessIn: AccessIn = (principal, grants) => options.accessNow(principal, grants)
-  const session = createServer({ contract: accessContract, store: options.store }).session(ACCESS_SESSION)
+  const server = createServer({ contract: accessContract, store: options.store })
+  const session = server.session(ACCESS_SESSION)
   const read = async () => (await session.state(accessReducer)).state
   /** The grants as they are now, and the index a conditional write holds them at. */
   const latest = () => session.state(accessReducer, { through: 'latest' })
@@ -525,65 +524,22 @@ export function createTrust(options: {
       }
     },
     /**
-     * The first half of a channel's rename, before it moves: the lines that keep its access,
-     * written for its new path beside the old ones, which changes no channel's access. A 409
-     * `channel_granted` when it couldn't keep it, and a 403 for a caller that couldn't change
-     * grants so itself (`mayRename`), judged on the grants it appends to. Answers the lines it
-     * wrote, for `unrenamed`.
+     * The grants' half of a channel's rename: the write that puts the lines that decided the
+     * channel at its new path and takes them out at its old one, for `appendTogether` to make
+     * with the write that moves the channel, both or neither. Null when no line changes. It
+     * holds the grants at the index it read them, so a grant written since refuses both writes
+     * and whoever renames looks again. A 409 `channel_granted` when the channel couldn't keep
+     * its access, and a 403 for a caller that couldn't change grants so itself (`mayRename`).
      * `renamedGrants`' rule, which Vercel's API runs in the rename itself.
      */
-    async renaming(identity: Identity, rename: Renaming): Promise<Brought> {
-      return whileHeadMoves(async () => {
-        const { state, index } = await latest()
-        const before = Object.values(state.grants).map(storedGrant)
-        const result = renamedGrants({ grants: before, ...rename })
-        if ('refused' in result) throw renameRefused(result.refused, rename, lists(identity))
-        // Both halves' lines, before either is written: the old path's go once the channel has moved.
-        await mayRename(identity, rename, result.patterns, before, withCans(before, result.first), accessIn)
-        if (result.first.length === 0) return []
-        await session.append.ifLastIndex(index, ...result.first.map((change) => canSet(state, change, identity)))
-        return result.first.flatMap(({ id, can }) => {
-          const before = state.grants[indexOf(id)!]!.can
-          return Object.keys(can).flatMap((pattern) => (Object.hasOwn(before, pattern) ? [] : [{ id, pattern }]))
-        })
-      })
-    },
-    /**
-     * The second half, once the channel is at its new path: the lines its old path no longer
-     * needs go. Grants changed since so that the rule would refuse, or so that the renamer may no
-     * longer take them out, are left as they are: lines too many, which close nothing that's there.
-     */
-    async renamed(identity: Identity, rename: Renaming): Promise<void> {
-      await whileHeadMoves(async () => {
-        const { state, index } = await latest()
-        const before = Object.values(state.grants).map(storedGrant)
-        const result = renamedGrants({ grants: before, ...rename })
-        if ('refused' in result || result.then.length === 0) return
-        const may = await mayRename(identity, rename, result.patterns, before, withCans(before, result.then), accessIn).then(
-          () => true,
-          (error: unknown) => {
-            if (error instanceof HttpError && error.status === 403) return false
-            throw error
-          },
-        )
-        if (!may) return
-        await session.append.ifLastIndex(index, ...result.then.map((change) => canSet(state, change, identity)))
-      })
-    },
-    /** Takes back what `renaming` wrote, for a channel that didn't move: each line still there, from a grant that keeps another. */
-    async unrenamed(identity: Identity, brought: Brought): Promise<void> {
-      await whileHeadMoves(async () => {
-        const { state, index } = await latest()
-        const changes = [...new Set(brought.map(({ id }) => id))].flatMap((id) => {
-          const row = state.grants[indexOf(id) ?? 0]
-          if (!row) return []
-          const taken = new Set(brought.filter((line) => line.id === id).map(({ pattern }) => pattern))
-          const can = Object.fromEntries(Object.entries(row.can).filter(([pattern]) => !taken.has(pattern)))
-          const kept = Object.keys(can).length
-          return kept === 0 || kept === Object.keys(row.can).length ? [] : [{ id, can: can as WrittenCan }]
-        })
-        if (changes.length > 0) await session.append.ifLastIndex(index, ...changes.map((change) => canSet(state, change, identity)))
-      })
+    async renameLines(identity: Identity, rename: Renaming) {
+      const { state, index } = await latest()
+      const before = Object.values(state.grants).map(storedGrant)
+      const result = renamedGrants({ grants: before, ...rename })
+      if ('refused' in result) throw renameRefused(result.refused, rename, lists(identity))
+      await mayRename(identity, rename, result.patterns, before, withCans(before, result.then), accessIn)
+      if (result.then.length === 0) return null
+      return { server, sessionId: ACCESS_SESSION, ifLastIndex: index, events: result.then.map((change) => canSet(state, change, identity)) }
     },
     async revokeGrant(identity: Identity, { id, lockMeOut }: Protocol['revokeGrant']['input']): Promise<Protocol['revokeGrant']['output']> {
       return whileHeadMoves(async () => {
