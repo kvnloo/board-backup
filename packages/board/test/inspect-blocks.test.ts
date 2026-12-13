@@ -23,8 +23,11 @@ describe('strings in a block', () => {
   it('recognizes only complete lossless object and array documents within the parse budget', () => {
     expect(structuredString(' \n {"a":[1, false]}\t')).toEqual({ a: [1, false] })
     expect(structuredString('[]'.padEnd(512_000))).toEqual([])
-    // >53-bit integers stay strings so structured display and subtree copy never silently alter IDs.
+    // >53-bit integers (including exponential / .0 notation) and non-finite numbers stay strings.
     expect(structuredString('{"order":{"id":9007199254740993}}')).toBeNull()
+    expect(structuredString('{"order":{"id":9007199254740993e0}}')).toBeNull()
+    expect(structuredString('{"order":{"id":9007199254740993.0}}')).toBeNull()
+    expect(structuredString('{"huge":1e400}')).toBeNull()
     expect(structuredString('{"id":"9007199254740993"}')).toEqual({ id: '9007199254740993' })
     for (const text of ['[]'.padEnd(512_001), '[] trailing', '{"a":', '{hello}', '42', 'false', 'null', '"[1]"']) {
       expect(structuredString(text)).toBeNull()
@@ -38,8 +41,15 @@ describe('strings in a block', () => {
     expect(isCollapsibleToken('a sentence with spaces that is longer than 32 chars')).toBe(false)
     const parts = tokenParts(path)
     expect(parts.prefix + parts.suffix).toBe(path)
-    expect(parts.suffix.length).toBeLessThanOrEqual(24)
+    expect(parts.suffix.length).toBeLessThanOrEqual(20)
     expect(parts.suffix).toContain('blocks.tsx')
+
+    // Never bisect surrogate pairs / emoji on token split
+    const emojiToken = 'prefix-😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀-end'
+    const emojiParts = tokenParts(emojiToken)
+    expect(emojiParts.prefix + emojiParts.suffix).toBe(emojiToken)
+    expect(emojiParts.prefix).not.toMatch(/[\uD800-\uDBFF]$/)
+    expect(emojiParts.suffix).not.toMatch(/^[\uDC00-\uDFFF]/)
 
     const html = card({ path })
     expect(html).toContain('jv-token-prefix')

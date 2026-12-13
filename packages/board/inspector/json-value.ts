@@ -17,40 +17,58 @@ export function shortToken(value: string): { shown: string; shortened: boolean }
 }
 
 /**
- * True when a string is a single unbroken non-whitespace, non-control token
- * (such as a file path, URL, UUID, digest, or URI) that benefits from
- * middle-truncation (prefix + preserved suffix) when collapsed.
+ * True when a non-JSON string is a single unbroken non-whitespace, non-control
+ * token (such as a file path, URL, UUID, digest, or URI) suited to middle
+ * truncation when collapsed.
  */
 export function isCollapsibleToken(value: string): boolean {
-  return value.length > 32 && !/[\s\p{Cc}\u2028\u2029]/u.test(value) && structuredString(value) === null
+  return value.length > 32 && !/[\s\p{Cc}\u2028\u2029]/u.test(value)
 }
 
-/** Split a collapsible token into an elidable prefix and a preserved suffix (up to 24 chars, at most 1/3 of length). */
+/** Split a collapsible token on Unicode code-point boundaries into an elidable prefix and preserved suffix. */
 export function tokenParts(value: string): { prefix: string; suffix: string } {
-  const suffixSize = Math.min(24, Math.floor(value.length / 3))
+  const chars = Array.from(value)
+  const suffixSize = Math.min(20, Math.floor(chars.length / 3))
   return {
-    prefix: value.slice(0, -suffixSize),
-    suffix: value.slice(-suffixSize),
+    prefix: chars.slice(0, -suffixSize).join(''),
+    suffix: chars.slice(-suffixSize).join(''),
   }
 }
 
-// Match JSON integers outside quoted strings to detect numbers exceeding IEEE-754 safe integer precision.
+// Match JSON strings or numeric tokens so we can detect numbers that lose precision in IEEE-754.
 const JSON_TOKEN_RE = /"(?:\\.|[^"\\])*"|(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)/g
 
-function hasLossyInteger(text: string): boolean {
+function hasLossyNumber(text: string): boolean {
   JSON_TOKEN_RE.lastIndex = 0
   let match: RegExpExecArray | null
   while ((match = JSON_TOKEN_RE.exec(text)) !== null) {
-    const num = match[1]
-    if (!num || num.includes('.') || num.includes('e') || num.includes('E')) continue
-    if (num.length >= 16) {
-      try {
-        const parsed = BigInt(num)
-        if (parsed > BigInt(Number.MAX_SAFE_INTEGER) || parsed < BigInt(Number.MIN_SAFE_INTEGER)) {
+    const raw = match[1]
+    if (!raw) continue
+    const parsed = Number(raw)
+    if (!Number.isFinite(parsed) || Object.is(parsed, -0)) return true
+    // Check integral values (including exponential or `.0` notation like 9007199254740993e0 or 9007199254740993.0)
+    const expMatch = /^(-?)(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(raw)
+    if (!expMatch) continue
+    const sign = expMatch[1] ?? ''
+    const intPart = expMatch[2]!
+    const fracPart = expMatch[3] ?? ''
+    const exp = expMatch[4] ? Number(expMatch[4]) : 0
+    if (!Number.isSafeInteger(exp)) return true
+    const digits = (intPart + fracPart).replace(/^0+/, '') || '0'
+    const decimalShift = exp - fracPart.length
+    if (decimalShift >= 0) {
+      if (digits !== '0' && digits.length + decimalShift > 16) return true
+      const exact = BigInt(`${sign}${digits}${'0'.repeat(decimalShift)}`)
+      if (exact > BigInt(Number.MAX_SAFE_INTEGER) || exact < BigInt(Number.MIN_SAFE_INTEGER)) {
+        return true
+      }
+    } else {
+      const cut = digits.length + decimalShift
+      if (cut > 0 && digits.slice(cut).replace(/0+$/, '') === '') {
+        const exact = BigInt(`${sign}${digits.slice(0, cut)}`)
+        if (exact > BigInt(Number.MAX_SAFE_INTEGER) || exact < BigInt(Number.MIN_SAFE_INTEGER)) {
           return true
         }
-      } catch {
-        return true
       }
     }
   }
@@ -58,15 +76,15 @@ function hasLossyInteger(text: string): boolean {
 }
 
 /**
- * Only complete, lossless object and array JSON documents qualify.
- * Scalar-looking strings and documents with >53-bit integers stay strings so
- * structured display and subtree copies never silently alter IDs.
+ * Only complete object and array JSON documents whose numbers survive IEEE-754
+ * parsing without precision loss qualify. Scalar-looking strings and documents
+ * with unsafe integers or non-finite numbers stay strings.
  */
 export function structuredString(value: string): object | null {
   if (value.length > 512_000) return null
   const text = value.trim()
   if (!text.startsWith('{') && !text.startsWith('[')) return null
-  if (hasLossyInteger(text)) return null
+  if (hasLossyNumber(text)) return null
   try {
     const parsed: unknown = JSON.parse(text)
     return parsed !== null && typeof parsed === 'object' ? parsed : null

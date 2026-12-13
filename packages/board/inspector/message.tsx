@@ -97,7 +97,6 @@ function Body({ m, schemas, names }: { m: MessageView; schemas: SchemaView[] | n
   const parts = useMemo(() => bodyParts(m.text, m.blocks ?? []), [m.text, m.blocks])
   const edited = m.editedAt !== null
   const lastText = parts.findLastIndex((part) => 'text' in part)
-  const hasProse = parts.some((part) => 'text' in part && part.text.trim().length > 0)
   return (
     <>
       {parts.map((part, i) =>
@@ -109,7 +108,7 @@ function Body({ m, schemas, names }: { m: MessageView; schemas: SchemaView[] | n
             block={part.block}
             schema={schemaOf({ schemas: schemas ?? null }, part.block.schema, part.block.version)}
             registry={schemas !== null && schemas !== undefined}
-            collapsedByDefault={hasProse}
+            collapsedByDefault={lastText !== -1}
           />
         ),
       )}

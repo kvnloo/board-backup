@@ -57,59 +57,58 @@ function StringRow({ label, description, value, ancestors }: Row & { value: stri
   const mode = choice && modes.includes(choice) ? choice : modes[0] ?? 'text'
   const key = <span className="jv-key" title={description}>{label}: </span>
   const url = /^https?:\/\/\S+$/.test(value)
-  const token = !parsed && !modes.length && isCollapsibleToken(value)
+  const token = !modes.length && isCollapsibleToken(value)
 
-  // Unbroken long tokens (paths, UUIDs, digests, URLs) use Glade-style middle-truncation
-  // (elided prefix + preserved suffix) with an explicit expand/collapse toggle so filenames
-  // and trailing ID segments stay readable at narrow widths.
-  if (token && !expanded) {
+  // Unbroken long tokens (paths, UUIDs, digests, URLs) use middle-truncation
+  // (elided prefix + preserved suffix) with one persistent disclosure button so
+  // keyboard focus and copy controls never remount when toggling.
+  if (token) {
     const { prefix, suffix } = tokenParts(value)
     return (
-      <div className="jv-row jv-token-row">
-        {key}
-        <span className="jv-token" title={value}>
-          {url ? (
-            <a href={value} target="_blank" rel="noreferrer" className="jv-token-link">
-              <span className="jv-token-prefix">{prefix}</span>
-              <span className="jv-token-suffix">{suffix}</span>
-            </a>
-          ) : (
-            <>
-              <span className="jv-token-prefix">{prefix}</span>
-              <span className="jv-token-suffix">{suffix}</span>
-            </>
-          )}
-          <button type="button" className="jv-token-reveal" aria-expanded={false} aria-label="Show full string" title="Show full string" onClick={() => setExpanded(true)}>
-            ↗
+      <div className={expanded ? 'jv-row-block' : 'jv-row jv-token-row'}>
+        <div className={expanded ? 'jv-head' : 'jv-token-head'}>
+          <button
+            type="button"
+            className="jv-token-reveal"
+            aria-expanded={expanded}
+            aria-label={expanded ? 'Collapse string' : 'Show full string'}
+            title={expanded ? 'Collapse string' : 'Show full string'}
+            onClick={() => setExpanded(!expanded)}
+          >
+            {expanded ? <ChevronDown size={11} strokeWidth={1.75} /> : <ChevronRight size={11} strokeWidth={1.75} />}
           </button>
-        </span>
-        <CopyValue value={value} />
-      </div>
-    )
-  }
-
-  if (token && expanded) {
-    return (
-      <div className="jv-row-block">
-        <div className="jv-head">
           {key}
-          <button type="button" className="jv-more" aria-expanded={true} aria-label="Collapse string" title="Collapse string" onClick={() => setExpanded(false)}>
-            Collapse
-          </button>
+          {!expanded && (
+            <span className="jv-token" title={value}>
+              {url ? (
+                <a href={value} target="_blank" rel="noreferrer" className="jv-token-link">
+                  <span className="jv-token-prefix">{prefix}</span>
+                  <span className="jv-token-suffix">{suffix}</span>
+                </a>
+              ) : (
+                <>
+                  <span className="jv-token-prefix">{prefix}</span>
+                  <span className="jv-token-suffix">{suffix}</span>
+                </>
+              )}
+            </span>
+          )}
           <CopyValue value={value} />
         </div>
-        <div className="jv-text">
-          {url ? (
-            <a href={value} target="_blank" rel="noreferrer">{value}</a>
-          ) : (
-            value
-          )}
-        </div>
+        {expanded && (
+          <div className="jv-text">
+            {url ? (
+              <a href={value} target="_blank" rel="noreferrer">{value}</a>
+            ) : (
+              value
+            )}
+          </div>
+        )}
       </div>
     )
   }
 
-  if (!modes.length && (value.length <= 80 || url)) {
+  if (!modes.length && value.length <= 80) {
     return (
       <div className="jv-row">
         {key}
@@ -265,7 +264,7 @@ export function BlockCard({
           onClick={() => setOpen(!open)}
         >
           {open ? <ChevronDown size={12} strokeWidth={1.75} /> : <ChevronRight size={12} strokeWidth={1.75} />}
-          <span className={open ? 'block-schema' : 'block-schema-quiet'}>
+          <span className="block-schema">
             {block.schema}
             <span className="faint">@{block.version}</span>
           </span>
@@ -294,7 +293,7 @@ export function BlockCard({
       {open &&
         (raw ? (
           <pre className="block-raw" {...nativeMenu}>
-            {jsonCopyText(block.data) ?? JSON.stringify(block.data, null, 2)}
+            {jsonCopyText(block.data) ?? 'JSON view unavailable'}
           </pre>
         ) : (
           <Children value={block.data} ancestors={[]} fields={blockFields(block, schema)} />
