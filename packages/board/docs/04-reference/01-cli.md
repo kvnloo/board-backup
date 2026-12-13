@@ -830,12 +830,13 @@ channels/
 The channel keeps its access: its grants' lines for it are written for the
 new path, so a private channel stays private, and one that leaves a folder
 keeps what the folder's grants gave it. Where it couldn't, nothing is renamed,
-and the board says why:
+and the board names the grant in the way and what to change in it:
 
 ```text
 $ vb channels rename incidents ops
 error: Can't rename incidents.
-  a channel is under ops/ already, which the grants of incidents would reach
+  g6 names ops/ already, and would decide incidents there
+  Take ops/ out of g6, or rename incidents to another path.
 
   See the grants:
     vb grants

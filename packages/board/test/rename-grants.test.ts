@@ -96,14 +96,18 @@ describe('renamedGrants', () => {
     const bot: Stored = { id: 'g6', principals: [{ kind: 'github', repository: 'acme/web' }], can: { 'ci/builds/': ['post'] } }
     const readers: Stored = { id: 'g7', principals: [{ kind: 'user', userId: 'bob' }], can: { 'ci/': ['read'] } }
     // The run posts by `ci/builds/` and bob reads by `ci/`: only one of them fits at `builds/`.
-    expect(refusal([g1, bot, readers], 'ci/builds', 'builds')).toEqual({ reason: 'nested', patterns: ['ci/builds/', 'ci/'] })
+    expect(refusal([g1, bot, readers], 'ci/builds', 'builds')).toEqual({ reason: 'nested', patterns: ['ci/builds/', 'ci/'], grants: [['g6'], ['g7']] })
     // A lock decides for everyone, so nothing behind it does.
-    expect(refusal([g1, mine, lock, { ...readers, can: { 'security/x/': ['read'] } }], 'security/x/y', 'y')).toEqual({ reason: 'nested', patterns: ['security/x/', 'security/'] })
+    expect(refusal([g1, mine, lock, { ...readers, can: { 'security/x/': ['read'] } }], 'security/x/y', 'y')).toEqual({
+      reason: 'nested',
+      patterns: ['security/x/', 'security/'],
+      grants: [['g7'], ['g4', 'g5']],
+    })
     expect(refusal([g1, { ...mine, can: { 'security/x/': 'all' } }, { ...lock, can: { 'security/x/': [] } }, { ...readers, can: { 'security/': ['read'] } }], 'security/x/y', 'y')).toBeNull()
     // A grant that names the new path already would decide it instead.
     const named: Stored = { id: 'g8', principals: [{ kind: 'user', userId: 'bob' }], can: { 'vault/': ['read'] } }
-    expect(refusal([g1, mine, lock, named], 'security', 'vault')).toEqual({ reason: 'granted', pattern: 'vault/' })
-    expect(refusal([g1, mine, lock, { ...named, can: { vault: ['read'] } }], 'security', 'vault')).toEqual({ reason: 'granted', pattern: 'vault' })
+    expect(refusal([g1, mine, lock, named], 'security', 'vault')).toEqual({ reason: 'granted', pattern: 'vault/', grants: ['g8'] })
+    expect(refusal([g1, mine, lock, { ...named, can: { vault: ['read'] } }, { ...readers, can: { vault: ['post'] } }], 'security', 'vault')).toEqual({ reason: 'granted', pattern: 'vault', grants: ['g8', 'g7'] })
     // The lock would close a channel that's under the new path already.
     expect(refusal([g1, mine, lock], 'security', 'vault', { from: false, to: true })).toEqual({ reason: 'channel', pattern: 'vault/' })
     // A grant with no room for the new path's line.

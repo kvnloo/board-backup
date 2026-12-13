@@ -958,7 +958,8 @@ at `from` is 404 `channel_not_found`, one at `to` is 409 `channel_exists`, and
 the same path twice is 400. The channel keeps its access: the lines of its
 grants that decided it are written at `to`, a private channel's lock
 included, and where it couldn't keep it the rename is refused with 409
-`channel_granted`: see
+`channel_granted`, its `message` the grant in the way and its `hint` what to
+change in it: see
 [how grants combine](../01-board/09-access.md#how-grants-combine). Follows,
 watchers, sync, and schedules that start threads name a path and stay where
 they are. A feed says `channel.renamed` on `local()`, and shows each post from

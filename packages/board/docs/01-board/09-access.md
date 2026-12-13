@@ -249,7 +249,9 @@ more specific pattern decides first.
   what it had: two patterns that each decide it for someone, since only one
   fits at `<to>/`, unless the nearer one names `everyone`, as a lock does; a
   grant that names `to` or `<to>/` with other lines; lines that would reach a
-  channel under `<to>/`; a grant with no room for another pattern. Whoever
+  channel under `<to>/`; a grant with no room for another pattern. Its
+  `message` names the grants in the way and its `hint` what to change in
+  them, by ID for a caller who may list the grants. Whoever
   renames is held to what a grant write of theirs is (403): `manage` wherever
   a line is written or taken out, and at every spot under it that their own
   limits narrow. So a rename carries no line where they couldn't write one. A

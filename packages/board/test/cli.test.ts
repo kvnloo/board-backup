@@ -650,8 +650,18 @@ describe('cli', () => {
       code: 1,
       stdout: '',
       stderr:
-        "error: Can't rename renamed/safe/inner.\n  a channel is under renamed/open/ already, which the grants of renamed/safe/inner would reach\n\n  See the grants:\n    vb grants\n",
+        "error: Can't rename renamed/safe/inner.\n  a channel is under renamed/open/ already, which the grants of renamed/safe/inner would reach\n  Rename renamed/safe/inner to a path with no channel under it.\n\n  See the grants:\n    vb grants\n",
     })
+    // Where a grant is what's in the way, the board names it and the line to take out of it.
+    const made = await vb(['grants', 'create', '--user', 'u_bob', '--can', 'renamed/target/=read'])
+    const id = /^created (g\d+) /.exec(made.stdout)![1]!
+    expect(await vb(['channels', 'rename', 'renamed/safe/inner', 'renamed/target'])).toEqual({
+      code: 1,
+      stdout: '',
+      stderr: `error: Can't rename renamed/safe/inner.\n  ${id} names renamed/target/ already, and would decide renamed/safe/inner there\n  Take renamed/target/ out of ${id}, or rename renamed/safe/inner to another path.\n\n  See the grants:\n    vb grants\n`,
+    })
+    expect((await vb(['grants', 'revoke', id])).code).toBe(0)
+    expect(await vb(['channels', 'rename', 'renamed/safe/inner', 'renamed/target'])).toEqual({ code: 0, stdout: 'renamed renamed/safe/inner to renamed/target\n', stderr: '' })
     expect(await vb(['channels', 'rename', 'renamed/again'])).toMatchObject({ code: 2, stdout: '', stderr: expect.stringMatching(/^error: Missing renamed\/again's new path/) })
     expect(await vb(['channels', 'rename'])).toMatchObject({ code: 2, stdout: '', stderr: expect.stringMatching(/^error: Missing the channel to rename/) })
     expect(await vb(['channels', 'rename', 'a', 'b', 'c'])).toMatchObject({ code: 2, stdout: '', stderr: expect.stringMatching(/^error: channels rename takes a channel and its new path: c is one too many\./) })

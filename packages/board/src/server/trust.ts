@@ -381,21 +381,35 @@ export type Renaming = { from: string; to: string; under: { from: boolean; to: b
 /** The lines a rename wrote for a channel's new path, each by its grant: what's taken back when the channel doesn't move. */
 export type Brought = { id: string; pattern: string }[]
 
-/** Why a channel can't keep its access through a rename, as a board answers it: 409 `channel_granted`. */
-function renameRefused(refused: GrantsRenameRefusal, { from }: Renaming): HttpError {
+/**
+ * Why a channel can't keep its access through a rename, as a board answers it: 409
+ * `channel_granted`, its message what stands in the way and its hint what to change. Each grant
+ * is named by its ID to whoever may list the grants (`listed`), and as `a grant` to anyone else.
+ */
+function renameRefused(refused: GrantsRenameRefusal, { from }: Renaming, listed: boolean): HttpError {
   const refusal = (message: string, hint: string) => new HttpError(409, 'channel_granted', message, { hint })
+  const and = (ids: readonly string[]) => (ids.length > 1 ? `${ids.slice(0, -1).join(', ')} and ${ids.at(-1)}` : ids[0]!)
+  /** The grants as a sentence starts with them, and as it names them again. */
+  const these = (ids: readonly string[]) => (listed ? and(ids) : ids.length > 1 ? 'grants' : 'a grant')
+  const those = (ids: readonly string[]) => (listed ? and(ids) : ids.length > 1 ? 'those grants' : 'that grant')
   switch (refused.reason) {
-    case 'nested':
+    case 'nested': {
+      const [near, far] = refused.patterns
+      const [nearer, farther] = refused.grants
       return refusal(
-        `grants at ${refused.patterns[0]} and ${refused.patterns[1]} both decide ${from}, and only one can go with it`,
-        `Change the grants at one of them first, or close ${refused.patterns[0]} to everyone, so it decides alone.`,
+        `${these(nearer)} at ${near} and ${these(farther)} at ${far} both decide ${from}: only one can go with it`,
+        `Take ${near} out of ${those(nearer)} or ${far} out of ${those(farther)}, or close ${near} to everyone.`,
       )
+    }
     case 'granted':
-      return refusal(`a grant names ${refused.pattern} already, and would decide ${from} there`, 'Change that grant first, or rename it to another path.')
+      return refusal(
+        `${these(refused.grants)} ${refused.grants.length > 1 ? 'name' : 'names'} ${refused.pattern} already, and would decide ${from} there`,
+        `Take ${refused.pattern} out of ${those(refused.grants)}, or rename ${from} to another path.`,
+      )
     case 'channel':
-      return refusal(`a channel is under ${refused.pattern} already, which the grants of ${from} would reach`, 'Rename it to a path with no channel under it.')
+      return refusal(`a channel is under ${refused.pattern} already, which the grants of ${from} would reach`, `Rename ${from} to a path with no channel under it.`)
     case 'full':
-      return refusal(`a grant that reaches ${from} has no room for another pattern`, 'Take a pattern out of that grant first.')
+      return refusal(`${these([refused.grant])} reaches ${from} and has no room for another pattern`, `Take a pattern out of ${those([refused.grant])} first.`)
   }
 }
 
@@ -523,7 +537,7 @@ export function createTrust(options: {
         const { state, index } = await latest()
         const before = Object.values(state.grants).map(storedGrant)
         const result = renamedGrants({ grants: before, ...rename })
-        if ('refused' in result) throw renameRefused(result.refused, rename)
+        if ('refused' in result) throw renameRefused(result.refused, rename, lists(identity))
         // Both halves' lines, before either is written: the old path's go once the channel has moved.
         await mayRename(identity, rename, result.patterns, before, withCans(before, result.first), accessIn)
         if (result.first.length === 0) return []

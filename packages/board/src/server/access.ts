@@ -569,13 +569,17 @@ export type GrantsRenamed = {
  * Why `renamedGrants` refuses a rename: the channel couldn't keep its access.
  *
  * - `nested`: two of `patterns` each decide the channel for someone, and only one can go with it.
- * - `granted`: a grant names `pattern`, the new path or its subtree, already, with other lines.
+ *   `grants` has the IDs of the grants that name each, in the patterns' order.
+ * - `granted`: `grants` name `pattern`, the new path or its subtree, already, with other lines.
  * - `channel`: lines would land at `pattern`, the new path's subtree, where a channel is.
  * - `full`: `grant` names as many patterns as a grant may, and would need one more.
+ *
+ * Each names what to change for the rename to go through: a line to take out of a grant, or
+ * another path to rename to.
  */
 export type GrantsRenameRefusal =
-  | { reason: 'nested'; patterns: [ChannelPattern, ChannelPattern] }
-  | { reason: 'granted'; pattern: ChannelPattern }
+  | { reason: 'nested'; patterns: [ChannelPattern, ChannelPattern]; grants: [string[], string[]] }
+  | { reason: 'granted'; pattern: ChannelPattern; grants: string[] }
   | { reason: 'channel'; pattern: ChannelPattern }
   | { reason: 'full'; grant: string }
 
@@ -613,6 +617,7 @@ const folders = (path: string): ChannelPattern[] => {
  */
 export function renamedGrants({ grants, from, to, under: channels, max = 64 }: GrantsRename): GrantsRenamed | { refused: GrantsRenameRefusal } {
   const naming = (pattern: ChannelPattern) => grants.filter((grant) => Object.hasOwn(grant.can, pattern))
+  const ids = (named: readonly { readonly id: string }[]) => named.map(({ id }) => id)
   /** Whether the grants naming `pattern` are the ones naming `other`, each giving the same at both. */
   const same = (pattern: ChannelPattern, other: ChannelPattern) => {
     const named = naming(other)
@@ -623,18 +628,18 @@ export function renamedGrants({ grants, from, to, under: channels, max = 64 }: G
   const [nearest, farther] = left
   // A farther one decides for whoever the nearest doesn't name: no one, when it names everyone.
   if (nearest !== undefined && farther !== undefined && !naming(nearest).some((grant) => grant.principals.some((principal) => principal.kind === 'everyone')))
-    return { refused: { reason: 'nested', patterns: [nearest, farther] } }
+    return { refused: { reason: 'nested', patterns: [nearest, farther], grants: [ids(naming(nearest)), ids(naming(farther))] } }
   const exact = naming(from)
   const subtree = nearest === undefined ? [] : naming(nearest)
   if (exact.length === 0 && subtree.length === 0) return { first: [], then: [], patterns: [] }
 
   // A line at the new path that isn't the channel's own would decide it instead.
   const there = naming(to).length > 0
-  if (there && !(exact.length > 0 && same(from, to))) return { refused: { reason: 'granted', pattern: to } }
+  if (there && !(exact.length > 0 && same(from, to))) return { refused: { reason: 'granted', pattern: to, grants: ids(naming(to)) } }
   const slot = `${to}/`
   const deciding = folders(to).find((pattern) => naming(pattern).length > 0)
   const carried = nearest !== undefined && !(deciding !== undefined && same(nearest, deciding))
-  if (carried && naming(slot).length > 0) return { refused: { reason: 'granted', pattern: slot } }
+  if (carried && naming(slot).length > 0) return { refused: { reason: 'granted', pattern: slot, grants: ids(naming(slot)) } }
   if (carried && channels.to) return { refused: { reason: 'channel', pattern: slot } }
 
   const written = new Set<ChannelPattern>()

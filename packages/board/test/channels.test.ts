@@ -232,27 +232,55 @@ describe('renaming a channel', () => {
   it("refuses a rename the channel couldn't keep its access through, and changes nothing", async () => {
     const { board, julian, ada, root } = await closed()
     const before = await cans(board)
-    const refused = async (to: string) => {
-      const answer = await julian('POST', '/channels/rename', { from: 'security', to })
-      return [answer.status, answer.body.error?.code]
+    /** What the board answers: the status, then its error as it words it. */
+    const refused = async (to: string, as = julian) => {
+      const answer = await as('POST', '/channels/rename', { from: 'security', to })
+      return [answer.status, answer.body.error]
     }
-    // A grant names the new path already: it would decide the channel there.
+    // A grant names the new path already: it would decide the channel there. The board names it, and what to take out of it.
     const { grant: named } = await board.createGrant({ principals: [{ kind: 'user', userId: 'u_ada' }], can: { 'taken/': ['read'] } })
-    expect(await refused('taken')).toEqual([409, 'channel_granted'])
-    // A channel is under the new path: the lock would close it too.
+    expect(await refused('taken')).toEqual([
+      409,
+      { code: 'channel_granted', message: `${named.id} names taken/ already, and would decide security there`, hint: `Take taken/ out of ${named.id}, or rename security to another path.` },
+    ])
+    // A channel is under the new path: the lock would close it too. No grant is in the way: another path is.
     expect((await ada('POST', '/messages', { channel: 'open/thread', text: 'in the open' })).status).toBe(201)
-    expect(await refused('open')).toEqual([409, 'channel_granted'])
+    expect(await refused('open')).toEqual([
+      409,
+      { code: 'channel_granted', message: 'a channel is under open/ already, which the grants of security would reach', hint: 'Rename security to a path with no channel under it.' },
+    ])
     // Two patterns that each decide it for someone: one line for ada beside the channel's own, which names no everyone.
     const fresh = await seeded()
-    await fresh.board.createGrant({ principals: [{ kind: 'github', repository: 'acme/web' }], can: { 'ada/notes/': ['post'] } })
-    await fresh.board.createGrant({ principals: [{ kind: 'user', userId: 'u_ada' }], can: { 'ada/': ['read'] } })
+    const { grant: posts } = await fresh.board.createGrant({ principals: [{ kind: 'github', repository: 'acme/web' }], can: { 'ada/notes/': ['post'] } })
+    const { grant: reads } = await fresh.board.createGrant({ principals: [{ kind: 'user', userId: 'u_ada' }], can: { 'ada/': ['read'] } })
     const nested = await fresh.julian('POST', '/channels/rename', { from: 'ada/notes', to: 'notes' })
-    expect([nested.status, nested.body.error.code]).toEqual([409, 'channel_granted'])
+    expect([nested.status, nested.body.error]).toEqual([
+      409,
+      {
+        code: 'channel_granted',
+        message: `${posts.id} at ada/notes/ and ${reads.id} at ada/ both decide ada/notes: only one can go with it`,
+        hint: `Take ada/notes/ out of ${posts.id} or ada/ out of ${reads.id}, or close ada/notes/ to everyone.`,
+      },
+    ])
     expect(paths((await fresh.julian('GET', '/channels')).body.channels)).toEqual(['ada/notes', 'ops'])
 
     expect(await cans(board)).toEqual({ ...before, [named.id]: { 'taken/': ['read'] } })
     expect((await julian('GET', `/messages/${root.id}`)).body.message.channel).toBe('security')
     expect((await ada('GET', `/messages/${root.id}`)).status).toBe(404)
+  })
+
+  it("names no grant's ID to a caller who can't list the grants", async () => {
+    const { board } = await closed()
+    // It manages the channel and the path it's renaming to, and can't list the board's grants.
+    const { grant: theirs } = await board.createGrant({ principals: [{ kind: 'github', repository: 'acme/web' }], can: { 'security/': 'all', kept: 'all' } })
+    const widget = caller(board.fetch, await workflowToken())
+    expect((await widget('GET', '/grants')).status).toBe(403)
+    const refused = await widget('POST', '/channels/rename', { from: 'security', to: 'kept' })
+    expect([refused.status, refused.body.error]).toEqual([
+      409,
+      { code: 'channel_granted', message: 'a grant names kept already, and would decide security there', hint: 'Take kept out of that grant, or rename security to another path.' },
+    ])
+    expect(JSON.stringify(refused.body)).not.toContain(theirs.id)
   })
 
   it("needs manage wherever a grant's line would change, not only at the two paths", async () => {
