@@ -124,15 +124,22 @@ export function readableStringParts(value: string): StringPart[] {
   return parts
 }
 
-export function collectionPreview(value: object): string {
+export function collectionCount(value: object): string {
   if (Array.isArray(value)) return value.length === 1 ? '[ 1 item ]' : `[ ${value.length} items ]`
+  const n = Object.keys(value).length
+  if (!n) return '{}'
+  return n === 1 ? '{ 1 field }' : `{ ${n} fields }`
+}
+
+export function collectionPreview(value: object): string {
+  if (Array.isArray(value)) return collectionCount(value)
   const keys = Object.keys(value)
   if (!keys.length) return '{}'
   for (let n = Math.min(6, keys.length); n > 0; n--) {
     const names = keys.slice(0, n).join(', ')
     if (names.length <= 48) return `{ ${names}${n < keys.length ? ', …' : ''} }`
   }
-  return keys.length === 1 ? '{ 1 field }' : `{ ${keys.length} fields }`
+  return collectionCount(value)
 }
 
 export type InlinePart = {

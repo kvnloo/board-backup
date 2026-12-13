@@ -2,10 +2,54 @@ import { Braces, ChevronDown, ChevronRight, Copy } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { BlockView, SchemaView } from '@vercel/board'
 import * as board from './board.ts'
-import { collectionPreview, escapedString, hasEscapes, inlineParts, isCollapsibleToken, jsonCopyText, readableStringParts, structuredString, tokenParts } from './json-value.ts'
+import { collectionCount, collectionPreview, escapedString, hasEscapes, inlineParts, isCollapsibleToken, jsonCopyText, readableStringParts, structuredString, tokenParts } from './json-value.ts'
 import { Link } from './nav.tsx'
 import { blockFields } from './store.ts'
 import { nativeMenu } from './ui.tsx'
+
+/**
+ * Single-pass batched read-then-write intrinsic width fitter for an open block.
+ * Measures hidden `max-content` candidates against each row's actual width so
+ * collection previews and long tokens adapt to the pane without React re-renders.
+ */
+function fitBlock(root: HTMLElement) {
+  const writes: Array<() => void> = []
+
+  for (const row of root.querySelectorAll<HTMLElement>('[data-fit="collection"]')) {
+    const width = row.clientWidth
+    if (width === 0) continue
+    const key = row.querySelector<HTMLElement>('.jv-key')
+    const copy = row.querySelector<HTMLElement>('.jv-copy')
+    // Reserve space for chevron (15px), key, copy button, and flex gaps (18px).
+    const available = width - (key?.offsetWidth ?? 0) - (copy?.offsetWidth ?? 0) - 34
+    let chosen = 'count'
+    for (const cand of row.querySelectorAll<HTMLElement>('.jv-cand')) {
+      if (cand.offsetWidth <= available) {
+        chosen = cand.dataset.cand ?? 'count'
+        break
+      }
+    }
+    if (row.dataset.chosen !== chosen) {
+      writes.push(() => { row.dataset.chosen = chosen })
+    }
+  }
+
+  for (const row of root.querySelectorAll<HTMLElement>('[data-fit="token"]')) {
+    const width = row.clientWidth
+    if (width === 0) continue
+    const key = row.querySelector<HTMLElement>('.jv-key')
+    const copy = row.querySelector<HTMLElement>('.jv-copy')
+    const measure = row.querySelector<HTMLElement>('.jv-token-measure')
+    if (!measure) continue
+    const available = width - (key?.offsetWidth ?? 0) - (copy?.offsetWidth ?? 0) - 16
+    const overflow = measure.offsetWidth > available ? 'true' : 'false'
+    if (row.dataset.overflow !== overflow) {
+      writes.push(() => { row.dataset.overflow = overflow })
+    }
+  }
+
+  for (const write of writes) write()
+}
 
 function CopyValue({ value }: { value: string | object }) {
   const label = typeof value === 'string' ? 'Copy string' : 'Copy JSON'
@@ -59,13 +103,17 @@ function StringRow({ label, description, value, ancestors }: Row & { value: stri
   const url = /^https?:\/\/\S+$/.test(value)
   const token = !modes.length && isCollapsibleToken(value)
 
-  // Unbroken long tokens (paths, UUIDs, digests, URLs) use middle-truncation
-  // (elided prefix + preserved suffix) with one persistent disclosure button so
-  // keyboard focus and copy controls never remount when toggling.
+  // Unbroken long tokens (paths, UUIDs, digests, URLs) measure their intrinsic width
+  // against the row; when they overflow, they middle-truncate (elided prefix + preserved
+  // suffix) with one persistent disclosure button so keyboard focus and copy never remount.
   if (token) {
     const { prefix, suffix } = tokenParts(value)
     return (
-      <div className={expanded ? 'jv-row-block' : 'jv-row jv-token-row'}>
+      <div
+        className={expanded ? 'jv-row-block' : 'jv-row jv-token-row'}
+        data-fit={expanded ? undefined : 'token'}
+        data-overflow={expanded ? undefined : 'true'}
+      >
         <div className={expanded ? 'jv-head' : 'jv-token-head'}>
           <button
             type="button"
@@ -79,19 +127,22 @@ function StringRow({ label, description, value, ancestors }: Row & { value: stri
           </button>
           {key}
           {!expanded && (
-            <span className="jv-token" title={value}>
-              {url ? (
-                <a href={value} target="_blank" rel="noreferrer" className="jv-token-link">
-                  <span className="jv-token-prefix">{prefix}</span>
-                  <span className="jv-token-suffix">{suffix}</span>
-                </a>
-              ) : (
-                <>
-                  <span className="jv-token-prefix">{prefix}</span>
-                  <span className="jv-token-suffix">{suffix}</span>
-                </>
-              )}
-            </span>
+            <>
+              <span className="jv-token-measure" aria-hidden="true">{value}</span>
+              <span className="jv-token" title={value}>
+                {url ? (
+                  <a href={value} target="_blank" rel="noreferrer" className="jv-token-link">
+                    <span className="jv-token-prefix">{prefix}</span>
+                    <span className="jv-token-suffix">{suffix}</span>
+                  </a>
+                ) : (
+                  <>
+                    <span className="jv-token-prefix">{prefix}</span>
+                    <span className="jv-token-suffix">{suffix}</span>
+                  </>
+                )}
+              </span>
+            </>
           )}
           <CopyValue value={value} />
         </div>
@@ -165,18 +216,34 @@ function StringText({ value, escaped }: { value: string; escaped: boolean }) {
 
 function CollectionRow({ label, description, value, ancestors }: Row & { value: object }) {
   const [open, setOpen] = useState(false)
-  const inline = useMemo(() => inlineParts(value, 110), [value])
+  const inline = useMemo(() => inlineParts(value, 180), [value])
+  const preview = useMemo(() => collectionPreview(value), [value])
+  const count = useMemo(() => collectionCount(value), [value])
+  const hasKeysPreview = preview !== count
+  const initialChosen = hasKeysPreview ? 'keys' : 'count'
   return (
-    <div className="jv-collection">
+    <div
+      className="jv-collection"
+      data-fit={!open && (inline || hasKeysPreview) ? 'collection' : undefined}
+      data-chosen={!open ? initialChosen : undefined}
+    >
       <div className="jv-head">
         <button type="button" className="jv-toggle" aria-expanded={open} onClick={() => setOpen(!open)}>
           {open ? <ChevronDown size={11} strokeWidth={1.75} /> : <ChevronRight size={11} strokeWidth={1.75} />}
           <span className="jv-key" title={description}>{label}:</span>
-          {!open && (inline ? (
-            <span className="jv-inline">
-              {inline.map((part, i) => <span key={i} className={`jv-${part.kind}`} title={part.title}>{part.text}</span>)}
-            </span>
-          ) : <span className="jv-preview faint">{collectionPreview(value)}</span>)}
+          {!open && (
+            <>
+              {inline && (
+                <span className="jv-inline jv-cand" data-cand="inline">
+                  {inline.map((part, i) => <span key={i} className={`jv-${part.kind}`} title={part.title}>{part.text}</span>)}
+                </span>
+              )}
+              {hasKeysPreview && (
+                <span className="jv-preview faint jv-cand" data-cand="keys">{preview}</span>
+              )}
+              <span className="jv-preview faint jv-cand" data-cand="count">{count}</span>
+            </>
+          )}
         </button>
         <CopyValue value={value} />
       </div>
@@ -248,13 +315,41 @@ export function BlockCard({
 }) {
   const [open, setOpen] = useState(!collapsedByDefault)
   const [raw, setRaw] = useState(false)
+  const rootRef = useRef<HTMLDivElement>(null)
   const id = `${block.schema}@${block.version}`
   useEffect(() => {
     if (registry && !schema) void board.findSchema(id)
   }, [registry, schema === undefined, id])
 
+  useEffect(() => {
+    if (!open || raw) return
+    const el = rootRef.current
+    if (!el) return
+    let frame = 0
+    const schedule = () => {
+      if (frame) return
+      frame = requestAnimationFrame(() => {
+        frame = 0
+        fitBlock(el)
+      })
+    }
+    fitBlock(el)
+    const ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(schedule)
+    ro?.observe(el)
+    const mo = typeof MutationObserver === 'undefined' ? null : new MutationObserver(schedule)
+    mo?.observe(el, { childList: true, subtree: true })
+    let alive = true
+    void document.fonts?.ready.then(() => { if (alive) schedule() })
+    return () => {
+      alive = false
+      ro?.disconnect()
+      mo?.disconnect()
+      cancelAnimationFrame(frame)
+    }
+  }, [open, raw, block.data])
+
   return (
-    <div className={open ? 'block' : 'block-closed'}>
+    <div ref={rootRef} className={open ? 'block' : 'block-closed'}>
       <div className="block-head">
         <button
           type="button"
