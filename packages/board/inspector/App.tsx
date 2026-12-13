@@ -16,6 +16,7 @@ import { Settings } from './settings.tsx'
 import { Sidebar } from './sidebar.tsx'
 import { usePane, useSidebar } from './sizes.ts'
 import { knownLabels, namesOf, type Filter } from './store.ts'
+import { NO_PROJECTORS, type ThreadProjector } from './structured.ts'
 import { Tasks } from './tasks.tsx'
 import { ThreadPane } from './thread.tsx'
 import { Header, ResizeHandle } from './ui.tsx'
@@ -39,7 +40,17 @@ const PAGES: readonly Page[] = []
  * as your deployment's: the page asks each who they post as before it reads, and never writes as
  * the handle.
  */
-export function App({ team, base = '', shared = false }: { team: Board; base?: string; shared?: boolean }) {
+export function App({
+  team,
+  base = '',
+  shared = false,
+  projectors = NO_PROJECTORS,
+}: {
+  team: Board
+  base?: string
+  shared?: boolean
+  projectors?: readonly ThreadProjector[]
+}) {
   // The page's data and its links are the modules' own state: told once, before anything below reads them.
   mountAt(base)
   board.connect(team, { shared })
@@ -151,6 +162,7 @@ export function App({ team, base = '', shared = false }: { team: Board; base?: s
                 viewer={viewer}
                 now={now}
                 known={known}
+                projectors={projectors}
                 one={{ why, newFrom: item.unreadFrom }}
               />
             )}
@@ -172,7 +184,7 @@ export function App({ team, base = '', shared = false }: { team: Board; base?: s
       {where.thread !== null && (
         <aside className="pane" style={{ width: pane.width }}>
           <ResizeHandle side="left" label="Resize the thread" onDrag={pane.drag} onDone={pane.done} onStep={pane.step} />
-          <ThreadPane key={where.thread} id={where.thread} target={where.target} state={state} viewer={viewer} now={now} known={known} />
+          <ThreadPane key={where.thread} id={where.thread} target={where.target} state={state} viewer={viewer} now={now} known={known} projectors={projectors} />
         </aside>
       )}
       <Jump channels={Object.keys(state.channels)} pages={PAGES} open={jumping} onOpenChange={setJumping} />
