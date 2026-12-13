@@ -906,7 +906,7 @@ export function blockFields(block: BlockView, schema: SchemaView | undefined): {
   const defined = schema?.schema.properties
   // A property's definition may be `true` or `false`, which says nothing of it.
   const properties = (isRecord(defined) ? defined : {}) as Record<string, unknown>
-  const names = [...Object.keys(properties).filter((name) => name in block.data), ...Object.keys(block.data).filter((name) => !(name in properties))]
+  const names = [...Object.keys(properties).filter((name) => Object.hasOwn(block.data, name)), ...Object.keys(block.data).filter((name) => !Object.hasOwn(properties, name))]
   return names.map((name) => {
     const property = properties[name]
     const description = isRecord(property) ? property.description : undefined
