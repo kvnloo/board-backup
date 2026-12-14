@@ -196,11 +196,12 @@ more specific pattern decides first.
   registration, by its client ID, and never to a URL its caller picks. A
   principal that names that `audience` lets in its issuer's tokens made out
   to it, and such a token fits only the principals that name its audience:
-  the issuer's other grants don't let it in. A token made out to the board's
-  URL fits the principal as it would without one. Nothing but the audience
-  keeps a token from being replayed, so name one that's this board's alone,
-  such as an app registration made for it: a service that shares it receives
-  tokens the board takes.
+  the issuer's other grants don't let it in, and take nothing from it
+  either. To keep it out of a channel, name its audience on the grant that
+  does. A token made out to the board's URL fits the principal as it would
+  without one. Nothing but the audience keeps a token from being replayed,
+  so name one that's this board's alone, such as an app registration made
+  for it: a service that shares it receives tokens the board takes.
 - **The same principals again are another grant.** Change one by its ID:
   `updateGrant(id, { add, remove, can })` adds principals, removes them by who
   they are (a project whatever its environments), and replaces its `can`.
