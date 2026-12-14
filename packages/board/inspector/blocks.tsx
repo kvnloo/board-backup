@@ -445,6 +445,16 @@ function PropertyRow({ value, ...row }: Row & { value: unknown }) {
   )
 }
 
+function rawJsonText(value: unknown): string {
+  const exact = jsonCopyText(value)
+  if (exact !== null) return exact
+  try {
+    return JSON.stringify(value, null, 2) ?? 'JSON view unavailable'
+  } catch {
+    return 'JSON view unavailable'
+  }
+}
+
 /**
  * One block. `schema` is its registered version: undefined when the registry doesn't hold it (the
  * page shows the data as it is), and `registry` says whether the registry has been read at all.
@@ -531,7 +541,7 @@ export function BlockCard({
         </div>
         {open && (
           raw ? (
-            <pre className="block-raw" {...nativeMenu}>{jsonCopyText(block.data) ?? 'JSON view unavailable'}</pre>
+            <pre className="block-raw" {...nativeMenu}>{rawJsonText(block.data)}</pre>
           ) : (
             <Children value={block.data} ancestors={[]} fields={blockFieldMeta(block, schema)} />
           )
