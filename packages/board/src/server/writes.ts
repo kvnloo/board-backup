@@ -899,6 +899,10 @@ export async function writeChannel(ctx: WriteContext, input: { identity: Identit
   ]
   const made = await whileHeadMoves<{ found: Channel } | { rows: Awaited<ReturnType<typeof appendIfLast>> }>(async () => {
     const { state, index } = await ctx.reads.channels({ through: 'latest' })
+    // Asked again now that the board looked: a channel renamed to this path since the grants were
+    // read is said nothing of, and none is made under it, by grants from before.
+    authorize(access, 'read', input.path)
+    authorize(access, 'post', input.path)
     const found = own(state.byPath, input.path)
     // Only while nothing has landed since it looked: a post or a create in between makes it look again.
     return found ? { found } : { rows: await appendIfLast(ctx.session, index, events) }
@@ -937,6 +941,10 @@ export async function writeRename(ctx: WriteContext, input: { identity: Identity
   }
   const { channel, rows } = await whileHeadMoves(async () => {
     const { state, index } = await ctx.reads.channels({ through: 'latest' })
+    // Asked again now that the board looked: whether a channel is at either path, one another
+    // rename just put there too, is said only by grants that are no older than it.
+    authorize(access, 'manage', from)
+    authorize(access, 'manage', to)
     const found = own(state.byPath, from)
     if (!found) throw new HttpError(404, 'channel_not_found', `no channel ${from}`)
     if (own(state.byPath, to)) throw new HttpError(409, 'channel_exists', `${to} is a channel already`)

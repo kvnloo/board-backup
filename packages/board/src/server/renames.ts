@@ -68,6 +68,12 @@ export function createRenames() {
   const writes = new AsyncLocalStorage<{ landed: boolean }>()
 
   /**
+   * Runs `call` as a write of its own, whoever makes it. One made while another runs (a
+   * consumer's, in the request that woke it) lands for itself alone: the other still runs again.
+   */
+  const apart = <T>(call: () => Promise<T>): Promise<T> => writes.run({ landed: false }, call)
+
+  /**
    * Runs a write with a guarded `access` as a write holds it, and any other as it is. Until the
    * write lands (`landed`), it throws `StaleAccess` like any guarded one: nothing was written,
    * and no answer a rename made wrong decided anything, so the write runs again. Once it landed
@@ -76,7 +82,7 @@ export function createRenames() {
    */
   function writing<T>(access: Access, call: (access: Access) => Promise<T>): Promise<T> {
     const from = decided.get(access)
-    if (!from) return call(access)
+    if (!from) return apart(() => call(access))
     const write = { landed: false }
     const answers = () => {
       if (seen <= from.at) return true
@@ -95,6 +101,7 @@ export function createRenames() {
     },
     guarded,
     writing,
+    apart,
     /** The write this call is making has landed: it won't run again. */
     landed(): void {
       const write = writes.getStore()

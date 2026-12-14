@@ -3,7 +3,7 @@ import { createServer } from 'experimental-a2/server'
 import type { Protocol } from '../api/protocol.ts'
 import type { GrantView, PrincipalView } from '../api/routes.ts'
 import { ACCESS_SESSION, accessContract, type AccessEvent } from '../contract/contract.ts'
-import { checkGrantChange, compileAccess, parseCan, renamedGrants, type Access, type GrantShape, type GrantsRenameRefusal, type WrittenCan } from './access.ts'
+import { authorize, checkGrantChange, compileAccess, parseCan, renamedGrants, type Access, type GrantShape, type GrantsRenameRefusal, type WrittenCan } from './access.ts'
 import {
   checkCan,
   checkGrant,
@@ -354,17 +354,22 @@ async function updated(identity: Identity, state: AccessState, { id, add, remove
 }
 
 /**
- * A 403 unless `identity` may change the grants as a rename would, on `before`, the grants it
- * appends to. A rename writes lines in grants, so whoever renames is judged as for a grant write
- * of their own, by `checkGrantChange`'s reach: `manage` at each pattern a line is written or
- * taken out at, and at every more specific spot under it by their own limits, so no line reaches
- * where they couldn't put one. It names no one new, so like a removal it's judged by reach alone.
- * Where it failed is only news to whoever may list the grants.
+ * A 403 unless `identity` may rename the channel and change the grants as its rename would, on
+ * `before`, the grants it appends to: `manage` where the channel is and where it goes, whatever
+ * the request was let in by. A rename writes lines in grants, so whoever renames is judged as for
+ * a grant write of their own too, by `checkGrantChange`'s reach: `manage` at each pattern a line
+ * is written or taken out at, and at every more specific spot under it by their own limits, so no
+ * line reaches where they couldn't put one. It names no one new, so like a removal it's judged by
+ * reach alone. Where it failed is only news to whoever may list the grants.
  */
-async function mayRename(identity: Identity, { from }: Renaming, patterns: readonly string[], before: readonly StoredGrant[], after: readonly GrantShape[], accessIn: AccessIn) {
-  if (patterns.length === 0) return
+async function mayRename(identity: Identity, { from, to }: Renaming, patterns: readonly string[], before: readonly StoredGrant[], after: readonly GrantShape[], accessIn: AccessIn) {
   const standing = await changerAccess(identity, before, accessIn)
   if (standing === null) return
+  // Also when no line changes: a grant, or a rename that put another channel at `from`, may have
+  // landed since the request's own grants were read.
+  authorize(standing.caller, 'manage', from)
+  authorize(standing.caller, 'manage', to)
+  if (patterns.length === 0) return
   const refused = checkGrantChange({ ...standing, after, revoked: { can: Object.fromEntries(patterns.map((pattern) => [pattern, []])) } })
   if (!refused) return
   throw forbidden(

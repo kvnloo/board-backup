@@ -417,6 +417,7 @@ describe('renaming a channel', () => {
   })
 
   it('keeps a private channel closed when the same rename lands between its look and its move', async () => {
+    // The rename in between runs inside the first one's call, as a consumer's write does in the request that woke it: it lands for itself alone.
     const { board, julian, ada, mine, lock, root, state } = await closedWith((board) => board.renameChannel('security', 'vault'))
     // The lock names a second path, so it stays a grant whichever of its lines goes.
     await board.updateGrant(lock.id, { can: { 'security/': [], 'elsewhere/': [] } })
@@ -531,10 +532,30 @@ describe('renaming a channel', () => {
    * the board and before it's answered, and while `behind` is pending no tables apply a rename.
    */
   async function closedTwice() {
-    const { log } = memory()
+    const shared = memory().log
     const db = sqliteDb(':memory:')
     type Read = 'message' | 'threads' | 'roots'
-    const stage: { read?: Read | undefined; during?: () => Promise<unknown>; landed?: (() => Promise<unknown>) | undefined; behind?: Promise<void> } = {}
+    const stage: { read?: Read | undefined; during?: () => Promise<unknown>; landed?: (() => Promise<unknown>) | undefined; behind?: Promise<void>; looking?: (() => Promise<unknown>) | undefined } = {}
+    // The log both instances share. `stage.looking` runs once a call has read the grants, before its next read of the board: where it looks a channel up.
+    let granted = false
+    const log = new Proxy(shared, {
+      get(target, key) {
+        const value: unknown = Reflect.get(target, key, target)
+        if (typeof value !== 'function') return value
+        if (key !== 'read') return value.bind(target)
+        return async (session: string, ...rest: unknown[]) => {
+          const { looking } = stage
+          if (looking && granted && session === 'board\u001fboard') {
+            stage.looking = undefined
+            granted = false
+            await looking()
+          }
+          const read = await value.call(target, session, ...rest)
+          if (stage.looking && session === 'board-access\u001faccess') granted = true
+          return read
+        }
+      },
+    })
     const tables = (first: boolean): MessageTables => {
       const raw = sqlTables(db)
       const reading = <A extends unknown[], T>(name: Read, read: (...args: A) => Promise<T>) => async (...args: A) => {
@@ -609,6 +630,42 @@ describe('renaming a channel', () => {
     const thread = (await julian('GET', `/messages/${root.id}`)).body
     expect(texts(thread)).toEqual(['rotated'])
     expect(thread.message.reactions).toEqual({})
+  })
+
+  it('renames and makes no channel by grants from before a rename that put one at its path', async () => {
+    const { here, julian, ada, elsewhere, root, stage } = await closedTwice()
+    // Hers by name, under a path no channel has yet.
+    await here.createGrant({ principals: [{ kind: 'user', userId: 'u_ada' }], can: { 'landing/child': 'all' } })
+    // Her grants are read, then the private channel is renamed to `landing` elsewhere, and then the board looks up what she named.
+    const after = async (change: () => Promise<{ status: number }>, call: () => Promise<{ status: number; body: { error?: { code: string } } }>) => {
+      stage.looking = async () => expect((await change()).status).toBeLessThan(300)
+      const answered = await call()
+      expect(stage.looking).toBeUndefined()
+      return [answered.status, answered.body.error?.code]
+    }
+    // Under `landing/child` her own grant would decide it, and no line of the grants would change.
+    expect(await after(() => elsewhere('POST', '/channels/rename', { from: 'security', to: 'landing' }), () => ada('POST', '/channels/rename', { from: 'landing', to: 'landing/child' }))).toEqual([403, 'forbidden'])
+    expect((await ada('GET', `/messages/${root.id}`)).status).toBe(404)
+    expect((await julian('GET', `/messages/${root.id}`)).body.message.channel).toBe('landing')
+    // Whether a channel is where it just went is said to no one it's closed to: not as a name that's taken, not as a channel that's there.
+    const back = () => elsewhere('POST', '/channels/rename', { from: 'landing', to: 'security' })
+    const again = () => elsewhere('POST', '/channels/rename', { from: 'security', to: 'landing' })
+    expect((await back()).status).toBe(200)
+    expect(await after(again, () => ada('POST', '/channels/rename', { from: 'lobby', to: 'landing' }))).toEqual([403, 'forbidden'])
+    expect((await back()).status).toBe(200)
+    expect(await after(again, () => ada('POST', '/channels', { path: 'landing' }))).toEqual([403, 'forbidden'])
+    expect((await back()).status).toBe(200)
+    expect(await after(again, () => ada('POST', '/channels', { path: 'landing/annex' }))).toEqual([403, 'forbidden'])
+    expect((await julian('GET', '/channels')).body.channels.map((channel: { path: string }) => channel.path).sort()).toEqual(['landing', 'lobby'])
+  })
+
+  it('renames no channel to a path a grant closed to its caller meanwhile', async () => {
+    const { here, julian, ada, stage } = await closedTwice()
+    // Her grants are read, then `hall` is closed to everyone, and then she'd move the lobby there: a rename that changes no line of the grants.
+    stage.looking = () => here.createGrant({ principals: [{ kind: 'everyone' }], can: { hall: [] } })
+    const answered = await ada('POST', '/channels/rename', { from: 'lobby', to: 'hall' })
+    expect([stage.looking, answered.status]).toEqual([undefined, 403])
+    expect((await julian('GET', '/channels')).body.channels.map((channel: { path: string }) => channel.path).sort()).toEqual(['lobby', 'security'])
   })
 
   it('writes once a reply that landed just before its channel was renamed', async () => {

@@ -1503,7 +1503,8 @@ function build(options: A2Options, binding: BoardBinding) {
    * renamed again and again meanwhile.
    */
   async function agreed<T>(reading: boolean, caller: Caller, call: (caller: Caller) => Promise<T>): Promise<T> {
-    if (!('identity' in caller)) return call(caller)
+    // The deployment's own code is held to no grant, and its write is still one of its own.
+    if (!('identity' in caller)) return reading ? call(caller) : renames.apart(() => call(caller))
     const { identity } = caller
     const as = (access: Access): Caller => ({ ...caller, identity: { ...identity, principal: { ...identity.principal, access } } })
     for (let access = identity.principal.access, tries = 1; ; tries++) {
