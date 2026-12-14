@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { MessageView } from '@vercel/board'
-import { NO_PROJECTORS, resolveSectionDisclosure, runThreadProjectors, sectionHasMessage, unreadReplyIds, type ThreadProjector, type ThreadSection } from '../inspector/structured.ts'
+import { NO_PROJECTORS, resolveSectionDisclosure, runThreadProjectors, sectionHasMessage, syncFrozenProjection, unreadReplyIds, type ThreadProjector, type ThreadSection } from '../inspector/structured.ts'
 
 function msg(id: string, overrides: Partial<MessageView> = {}): MessageView {
   return {
@@ -112,15 +112,25 @@ describe('opt-in thread projectors', () => {
     })
     expect(runThreadProjectors({ root, replies, schemas: null }, [readBelow], '3')).toBeNull()
 
-    // Preserves both sides -> accepted
+    // Preserves both sides -> accepted, and hydrates canonical MessageView objects
+    const staleCopy = { ...m2, text: 'stale copy from memoized projector' }
     const clean: ThreadProjector = () => ({
       sections: [
-        { id: 'A', label: 'A', summary: '', visible: [m2], notes: [], status: null },
+        { id: 'A', label: 'A', summary: '', visible: [staleCopy], notes: [], status: null },
         { id: 'B', label: 'B', summary: '', visible: [m3, m4], notes: [], status: null },
       ],
       ungrouped: [],
     })
-    expect(runThreadProjectors({ root, replies, schemas: null }, [clean], '3')).not.toBeNull()
+    const accepted = runThreadProjectors({ root, replies, schemas: null }, [clean], '3')
+    expect(accepted).not.toBeNull()
+    expect(accepted!.sections[0]!.visible[0]).toBe(m2)
+
+    // Syncing a frozen projection during an inline edit refreshes live replies and exposes newly arrived trailing replies
+    const m2Edited = { ...m2, text: 'live edited text' }
+    const m5New = msg('5', { text: 'arrived during edit' })
+    const synced = syncFrozenProjection(accepted!, [m2Edited, m3, m4, m5New])
+    expect(synced.projection.sections[0]!.visible[0]).toBe(m2Edited)
+    expect(synced.trailing).toEqual([m5New])
   })
 
   it('preserves open sections across live updates and locks open sections with unread replies, deep-links, or active edits', () => {
