@@ -94,8 +94,11 @@ function getFitObserver(): ResizeObserver | null {
   return fitObserver
 }
 
-function useFitSlot(kind: FitKind, active: boolean) {
+function useFitSlot(kind: FitKind, active: boolean, dep: unknown) {
   const current = useRef<HTMLElement | null>(null)
+  useEffect(() => {
+    if (active && current.current) scheduleFit(current.current)
+  }, [active, dep])
   return useCallback(
     (el: HTMLElement | null) => {
       const prev = current.current
@@ -192,6 +195,7 @@ type Mode = 'json' | 'text' | 'escaped'
 
 function StringRow({ label, description, value, ancestors }: Row & { value: string }) {
   const parsed = useMemo(() => structuredString(value), [value])
+  const parsedPreview = useMemo(() => (parsed ? collectionPreview(parsed) : null), [parsed])
   const [open, setOpen] = useState(false)
   const [choice, setChoice] = useState<Mode | undefined>()
   const modes: Mode[] = parsed ? ['json', 'text', 'escaped'] : hasEscapes(value) ? ['text', 'escaped'] : []
@@ -199,12 +203,11 @@ function StringRow({ label, description, value, ancestors }: Row & { value: stri
   const key = <span className="jv-key" title={description || label}>{label}:</span>
   const url = /^https?:\/\/\S+$/.test(value)
   const token = !modes.length && isCollapsibleToken(value)
-  const tokenSlotRef = useFitSlot('token', token && !open)
+  const tokenSlotRef = useFitSlot('token', token && !open, value)
 
   // JSON-in-string: behaves as a disclosure row (closed by default with quoted preview,
   // inline `json | text | escaped` modes when opened).
   if (parsed) {
-    const preview = useMemo(() => collectionPreview(parsed), [parsed])
     return (
       <TreeRow
         gutter={
@@ -238,7 +241,7 @@ function StringRow({ label, description, value, ancestors }: Row & { value: stri
           </span>
         ) : (
           <button type="button" className="jv-val-btn jv-one jv-string" onClick={() => setOpen(true)}>
-            &ldquo;{preview}&rdquo;
+            &ldquo;{parsedPreview}&rdquo;
           </button>
         )}
       </TreeRow>
@@ -351,7 +354,7 @@ function CollectionRow({ label, description, value, ancestors }: Row & { value: 
   const [open, setOpen] = useState(false)
   const summary = useMemo(() => (open ? null : collectionSummary(value, 180)), [open, value])
   const hasMultiple = Boolean(summary && (summary.inline || summary.keys))
-  const slotRef = useFitSlot('collection', !open && hasMultiple)
+  const slotRef = useFitSlot('collection', !open && hasMultiple, summary)
 
   return (
     <div className="jv-row">
@@ -469,7 +472,7 @@ export function BlockCard({
     const count = keys.length === 0 ? '{}' : keys.length === 1 ? '{ 1 field }' : `{ ${keys.length} fields }`
     return { keys: preview !== count ? preview : null, count }
   }, [open, block.data])
-  const footnoteRef = useFitSlot('collection', !open && Boolean(footnote))
+  const footnoteRef = useFitSlot('collection', !open && Boolean(footnote), footnote)
   const unknown = registry && !schema
 
   return (

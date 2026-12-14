@@ -633,7 +633,8 @@ button.file:hover { background: var(--shade-hover); color: var(--bright); }
 .block-schema-link:hover { color: var(--bright); text-decoration: underline; }
 
 .jv-key { color: var(--muted); flex: 0 1 auto; min-width: 0; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.jv-key-btn { flex: 0 1 auto; min-width: 0; max-width: 45%; text-align: left; }
+.jv-key-btn { flex: 0 1 auto; min-width: 0; max-width: 45%; overflow: hidden; text-align: left; }
+.jv-key-btn > .jv-key { display: block; max-width: 100%; }
 .jv-key-btn:hover .jv-key { color: var(--bright); }
 .jv-val-btn { flex: 1 1 0; min-width: 0; text-align: left; }
 .jv-one { overflow: hidden; text-overflow: ellipsis; white-space: pre; }
