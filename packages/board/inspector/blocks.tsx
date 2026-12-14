@@ -249,7 +249,7 @@ function StringRow({ label, description, contentMediaType, value, ancestors }: R
         {open && (
           mode === 'json'
             ? <Children value={parsed} ancestors={ancestors} />
-            : <div className="jv-wide"><StringText value={value} escaped={mode === 'escaped'} /></div>
+            : <div className="jv-wide jv-str-box"><StringText value={value} escaped={mode === 'escaped'} /></div>
         )}
       </div>
     )
@@ -322,7 +322,7 @@ function StringRow({ label, description, contentMediaType, value, ancestors }: R
     <TreeRow
       action={<CopyValue value={value} />}
       extra={
-        <div className="jv-wide">
+        <div className="jv-wide jv-str-box">
           {mode === 'markdown' ? <MarkdownString value={value} /> : <StringText value={value} escaped={mode === 'escaped'} />}
         </div>
       }
@@ -344,7 +344,7 @@ function MarkdownString({ value }: { value: string }) {
   const clamp = value.length > 480 || value.split(/\r?\n/, 9).length > 8
   const display = clamp && !expanded ? value.slice(0, 400).split(/\r?\n/, 7).join('\n').trimEnd() + '…' : value
   return (
-    <div className="jv-md-box">
+    <>
       <div className="jv-md text">
         <Markdown remarkPlugins={MD_PLUGINS} skipHtml>{display}</Markdown>
       </div>
@@ -353,7 +353,7 @@ function MarkdownString({ value }: { value: string }) {
           {expanded ? 'Show less' : `Show all (${value.length} chars)`}
         </button>
       )}
-    </div>
+    </>
   )
 }
 
