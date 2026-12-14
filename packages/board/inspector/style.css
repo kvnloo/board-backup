@@ -612,6 +612,7 @@ button.file:hover { background: var(--shade-hover); color: var(--bright); }
 .jv-token-row[data-overflow='false'] .jv-token-reveal { display: none; }
 .jv-main { grid-column: main; display: flex; align-items: baseline; gap: 6px; min-width: 0; }
 .jv-inline-row { min-width: 0; overflow-wrap: anywhere; }
+.jv-inline-row .jv-key { white-space: normal; }
 .jv-wide { grid-column: main / act; min-width: 0; }
 .jv-act { grid-column: act; grid-row: 1; display: grid; place-items: center; width: var(--jv-act); height: var(--jv-line); color: var(--muted); opacity: 0; }
 .jv-row:hover > .jv-act, .jv-row:focus-within > .jv-act, .jv-act[data-copied='true'] { opacity: 1; }
@@ -623,8 +624,8 @@ button.file:hover { background: var(--shade-hover); color: var(--bright); }
 .block[data-open] > .jv > .jv-row { grid-template-columns: [gut] var(--jv-gut) [main] minmax(0, 1fr) [act] auto [end]; }
 .block[data-open] .block-head-toggle { grid-column: gut / act; }
 .block-title { align-items: center; gap: 8px; }
-.block-schema { flex: 0 0 auto; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dim); font-weight: 400; }
-.block[data-open] .block-schema { color: var(--bright); font-weight: 600; max-width: 100%; }
+.block-schema { flex: 0 1 auto; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dim); font-weight: 400; }
+.block[data-open] .block-schema { color: var(--bright); font-weight: 600; }
 .block-ver { color: var(--faint); font-weight: 400; }
 .block-tools { grid-column: act; grid-row: 1; display: inline-flex; align-items: center; gap: 6px; height: var(--jv-line); }
 .block-tool { display: grid; place-items: center; width: var(--jv-act); height: var(--jv-line); color: var(--muted); }
@@ -641,6 +642,7 @@ button.file:hover { background: var(--shade-hover); color: var(--bright); }
 .jv-fit { flex: 1 1 0; min-width: 0; overflow: hidden; padding: 0 1px; }
 .jv-token { display: inline-flex; align-items: baseline; color: var(--dim); white-space: pre; }
 .jv-token-link { display: inline-flex; min-width: 0; max-width: 100%; }
+.jv-token-link:focus-visible { outline-offset: -2px; }
 .jv-token-prefix { overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; min-width: 0; }
 .jv-token-suffix { flex: none; white-space: pre; }
 .jv-string { color: var(--dim); }

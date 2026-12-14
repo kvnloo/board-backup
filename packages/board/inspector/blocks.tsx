@@ -39,7 +39,13 @@ function flushFit() {
           break
         }
       }
-      if (!chosen.hasAttribute('data-selected')) {
+      let needsWrite = !chosen.hasAttribute('data-selected')
+      if (!needsWrite) {
+        for (const cand of cands) {
+          if (cand !== chosen && cand.hasAttribute('data-selected')) { needsWrite = true; break }
+        }
+      }
+      if (needsWrite) {
         writes.push(() => {
           for (const cand of cands) {
             if (cand === chosen) cand.setAttribute('data-selected', '')
@@ -50,10 +56,8 @@ function flushFit() {
     } else {
       const row = slot.closest<HTMLElement>('.jv-token-row')
       const prefix = slot.querySelector<HTMLElement>('.jv-token-prefix')
-      const suffix = slot.querySelector<HTMLElement>('.jv-token-suffix')
-      if (!row || !prefix || !suffix) continue
-      const natural = prefix.scrollWidth + suffix.scrollWidth
-      const overflow = natural > available + 0.5 ? 'true' : 'false'
+      if (!row || !prefix) continue
+      const overflow = prefix.scrollWidth > prefix.clientWidth ? 'true' : 'false'
       if (row.dataset.overflow !== overflow) {
         writes.push(() => {
           const reveal = row.querySelector<HTMLElement>('.jv-token-reveal')
@@ -241,7 +245,7 @@ function StringRow({ label, description, value, ancestors }: Row & { value: stri
           </span>
         ) : (
           <button type="button" className="jv-val-btn jv-one jv-string" onClick={() => setOpen(true)}>
-            &ldquo;{parsedPreview}&rdquo;
+            &quot;{parsedPreview}&quot;
           </button>
         )}
       </TreeRow>

@@ -143,6 +143,7 @@ export function inlineParts(value: unknown, maxChars = 480): InlinePart[] | null
     if (!array && !isPlainObject(v)) return false
     const keys = Object.keys(v)
     if (keys.length > 6 || (array && (v.length > 6 || keys.length !== v.length))) return false
+    if (!keys.length) return push('punct', array ? '[]' : '{}')
     if (!push('punct', array ? '[' : '{ ')) return false
     for (let i = 0; i < keys.length; i++) {
       const key = keys[i]!
