@@ -1,54 +1,126 @@
 import { Braces, ChevronDown, ChevronRight, Copy } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { BlockView, SchemaView } from '@vercel/board'
 import * as board from './board.ts'
-import { collectionCount, collectionPreview, escapedString, hasEscapes, inlineParts, isCollapsibleToken, jsonCopyText, readableStringParts, structuredString, tokenParts } from './json-value.ts'
+import { collectionPreview, collectionSummary, escapedString, hasEscapes, isCollapsibleToken, jsonCopyText, readableStringParts, structuredString, tokenParts } from './json-value.ts'
 import { Link } from './nav.tsx'
-import { blockFields } from './store.ts'
+import { blockFieldMeta } from './store.ts'
 import { nativeMenu } from './ui.tsx'
 
 /**
- * Single-pass batched read-then-write intrinsic width fitter for an open block.
- * Measures hidden `max-content` candidates against each row's actual width so
- * collection previews and long tokens adapt to the pane without React re-renders.
+ * Page-shared ResizeObserver for intrinsic-width fitting across all open blocks.
+ *
+ * Each registered slot is a flex-1 CSS box whose actual width CSS already computed
+ * (no magic pixel subtractions). One rAF batches every dirty slot's DOM reads
+ * before any DOM writes across the whole page, avoiding cross-block layout thrash.
  */
-function fitBlock(root: HTMLElement) {
+type FitKind = 'collection' | 'token'
+const fitKinds = new Map<HTMLElement, FitKind>()
+const dirtySlots = new Set<HTMLElement>()
+let fitObserver: ResizeObserver | null = null
+let fitFrame = 0
+let fontsWired = false
+
+function flushFit() {
+  fitFrame = 0
   const writes: Array<() => void> = []
 
-  for (const row of root.querySelectorAll<HTMLElement>('[data-fit="collection"]')) {
-    const width = row.clientWidth
-    if (width === 0) continue
-    const key = row.querySelector<HTMLElement>('.jv-key')
-    const copy = row.querySelector<HTMLElement>('.jv-copy')
-    // Reserve space for chevron (15px), key, copy button, and flex gaps (18px).
-    const available = width - (key?.offsetWidth ?? 0) - (copy?.offsetWidth ?? 0) - 34
-    let chosen = 'count'
-    for (const cand of row.querySelectorAll<HTMLElement>('.jv-cand')) {
-      if (cand.offsetWidth <= available) {
-        chosen = cand.dataset.cand ?? 'count'
-        break
+  for (const slot of dirtySlots) {
+    const kind = fitKinds.get(slot)
+    if (!kind || !slot.isConnected) continue
+    const available = slot.getBoundingClientRect().width
+    if (available <= 0) continue
+
+    if (kind === 'collection') {
+      const cands = slot.querySelectorAll<HTMLElement>(':scope > .jv-cand')
+      if (cands.length === 0) continue
+      let chosen = cands[cands.length - 1]!
+      for (const cand of cands) {
+        if (cand.getBoundingClientRect().width <= available + 0.5) {
+          chosen = cand
+          break
+        }
+      }
+      if (!chosen.hasAttribute('data-selected')) {
+        writes.push(() => {
+          for (const cand of cands) {
+            if (cand === chosen) cand.setAttribute('data-selected', '')
+            else cand.removeAttribute('data-selected')
+          }
+        })
+      }
+    } else {
+      const row = slot.closest<HTMLElement>('.jv-token-row')
+      const prefix = slot.querySelector<HTMLElement>('.jv-token-prefix')
+      const suffix = slot.querySelector<HTMLElement>('.jv-token-suffix')
+      if (!row || !prefix || !suffix) continue
+      // Measure natural width from the rendered prefix (scrollWidth) + suffix (scrollWidth) without a duplicate hidden text node.
+      const natural = prefix.scrollWidth + suffix.scrollWidth
+      // Keep hysteresis-free width: when the chevron is currently shown, add its reserved width back.
+      const reveal = row.querySelector<HTMLElement>('.jv-token-reveal')
+      const chevronSpace = row.dataset.overflow === 'true' && reveal ? reveal.getBoundingClientRect().width + 4 : 0
+      const overflow = natural > available + chevronSpace + 0.5 ? 'true' : 'false'
+      if (row.dataset.overflow !== overflow) {
+        writes.push(() => {
+          if (overflow === 'false' && reveal && document.activeElement === reveal) {
+            row.querySelector<HTMLElement>('.jv-copy')?.focus()
+          }
+          row.dataset.overflow = overflow
+        })
       }
     }
-    if (row.dataset.chosen !== chosen) {
-      writes.push(() => { row.dataset.chosen = chosen })
-    }
   }
 
-  for (const row of root.querySelectorAll<HTMLElement>('[data-fit="token"]')) {
-    const width = row.clientWidth
-    if (width === 0) continue
-    const key = row.querySelector<HTMLElement>('.jv-key')
-    const copy = row.querySelector<HTMLElement>('.jv-copy')
-    const measure = row.querySelector<HTMLElement>('.jv-token-measure')
-    if (!measure) continue
-    const available = width - (key?.offsetWidth ?? 0) - (copy?.offsetWidth ?? 0) - 16
-    const overflow = measure.offsetWidth > available ? 'true' : 'false'
-    if (row.dataset.overflow !== overflow) {
-      writes.push(() => { row.dataset.overflow = overflow })
-    }
-  }
-
+  dirtySlots.clear()
   for (const write of writes) write()
+}
+
+function scheduleFit(slot: HTMLElement) {
+  dirtySlots.add(slot)
+  if (fitFrame !== 0) return
+  if (typeof requestAnimationFrame === 'undefined') return
+  fitFrame = requestAnimationFrame(flushFit)
+}
+
+function getFitObserver(): ResizeObserver | null {
+  if (typeof ResizeObserver === 'undefined') return null
+  if (!fitObserver) {
+    fitObserver = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        if (fitKinds.has(entry.target as HTMLElement)) {
+          scheduleFit(entry.target as HTMLElement)
+        }
+      }
+    })
+  }
+  if (!fontsWired && typeof document !== 'undefined' && document.fonts?.ready) {
+    fontsWired = true
+    void document.fonts.ready.then(() => {
+      for (const slot of fitKinds.keys()) scheduleFit(slot)
+    })
+  }
+  return fitObserver
+}
+
+function useFitSlot(kind: FitKind, active: boolean) {
+  const current = useRef<HTMLElement | null>(null)
+  return useCallback(
+    (el: HTMLElement | null) => {
+      const prev = current.current
+      if (prev && prev !== el) {
+        fitObserver?.unobserve(prev)
+        fitKinds.delete(prev)
+        dirtySlots.delete(prev)
+      }
+      current.current = active ? el : null
+      if (active && el) {
+        fitKinds.set(el, kind)
+        getFitObserver()?.observe(el)
+        scheduleFit(el)
+      }
+    },
+    [kind, active],
+  )
 }
 
 function CopyValue({ value }: { value: string | object }) {
@@ -99,19 +171,22 @@ function StringRow({ label, description, value, ancestors }: Row & { value: stri
   const [expanded, setExpanded] = useState(false)
   const modes: Mode[] = parsed ? ['json', 'text', 'escaped'] : hasEscapes(value) ? ['text', 'escaped'] : []
   const mode = choice && modes.includes(choice) ? choice : modes[0] ?? 'text'
-  const key = <span className="jv-key" title={description}>{label}: </span>
+  const key = <span className="jv-key" title={description || label}>{label}: </span>
   const url = /^https?:\/\/\S+$/.test(value)
   const token = !modes.length && isCollapsibleToken(value)
+  const tokenSlotRef = useFitSlot('token', token && !expanded)
 
-  // Unbroken long tokens (paths, UUIDs, digests, URLs) measure their intrinsic width
-  // against the row; when they overflow, they middle-truncate (elided prefix + preserved
-  // suffix) with one persistent disclosure button so keyboard focus and copy never remount.
   if (token) {
-    const { prefix, suffix } = tokenParts(value)
+    const parts = !expanded ? tokenParts(value) : null
+    const tokenContent = parts && (
+      <>
+        <span className="jv-token-prefix">{parts.prefix}</span>
+        <span className="jv-token-suffix">{parts.suffix}</span>
+      </>
+    )
     return (
       <div
         className={expanded ? 'jv-row-block' : 'jv-row jv-token-row'}
-        data-fit={expanded ? undefined : 'token'}
         data-overflow={expanded ? undefined : 'true'}
       >
         <div className={expanded ? 'jv-head' : 'jv-token-head'}>
@@ -127,32 +202,17 @@ function StringRow({ label, description, value, ancestors }: Row & { value: stri
           </button>
           {key}
           {!expanded && (
-            <>
-              <span className="jv-token-measure" aria-hidden="true">{value}</span>
-              <span className="jv-token" title={value}>
-                {url ? (
-                  <a href={value} target="_blank" rel="noreferrer" className="jv-token-link">
-                    <span className="jv-token-prefix">{prefix}</span>
-                    <span className="jv-token-suffix">{suffix}</span>
-                  </a>
-                ) : (
-                  <>
-                    <span className="jv-token-prefix">{prefix}</span>
-                    <span className="jv-token-suffix">{suffix}</span>
-                  </>
-                )}
-              </span>
-            </>
+            <span ref={tokenSlotRef} className="jv-fit jv-token" title={value}>
+              {url ? (
+                <a href={value} target="_blank" rel="noreferrer" className="jv-token-link">{tokenContent}</a>
+              ) : tokenContent}
+            </span>
           )}
           <CopyValue value={value} />
         </div>
         {expanded && (
           <div className="jv-text">
-            {url ? (
-              <a href={value} target="_blank" rel="noreferrer">{value}</a>
-            ) : (
-              value
-            )}
+            {url ? <a href={value} target="_blank" rel="noreferrer">{value}</a> : value}
           </div>
         )}
       </div>
@@ -216,33 +276,32 @@ function StringText({ value, escaped }: { value: string; escaped: boolean }) {
 
 function CollectionRow({ label, description, value, ancestors }: Row & { value: object }) {
   const [open, setOpen] = useState(false)
-  const inline = useMemo(() => inlineParts(value, 180), [value])
-  const preview = useMemo(() => collectionPreview(value), [value])
-  const count = useMemo(() => collectionCount(value), [value])
-  const hasKeysPreview = preview !== count
-  const initialChosen = hasKeysPreview ? 'keys' : 'count'
+  const summary = useMemo(() => (open ? null : collectionSummary(value, 180)), [open, value])
+  const hasMultiple = Boolean(summary && (summary.inline || summary.keys))
+  const slotRef = useFitSlot('collection', !open && hasMultiple)
+
   return (
-    <div
-      className="jv-collection"
-      data-fit={!open && (inline || hasKeysPreview) ? 'collection' : undefined}
-      data-chosen={!open ? initialChosen : undefined}
-    >
+    <div className="jv-collection">
       <div className="jv-head">
         <button type="button" className="jv-toggle" aria-expanded={open} onClick={() => setOpen(!open)}>
           {open ? <ChevronDown size={11} strokeWidth={1.75} /> : <ChevronRight size={11} strokeWidth={1.75} />}
-          <span className="jv-key" title={description}>{label}:</span>
-          {!open && (
-            <>
-              {inline && (
-                <span className="jv-inline jv-cand" data-cand="inline">
-                  {inline.map((part, i) => <span key={i} className={`jv-${part.kind}`} title={part.title}>{part.text}</span>)}
-                </span>
-              )}
-              {hasKeysPreview && (
-                <span className="jv-preview faint jv-cand" data-cand="keys">{preview}</span>
-              )}
-              <span className="jv-preview faint jv-cand" data-cand="count">{count}</span>
-            </>
+          <span className="jv-key" title={description || label}>{label}:</span>
+          {!open && summary && (
+            hasMultiple ? (
+              <span ref={slotRef} className="jv-fit jv-fit-cands">
+                {summary.inline && (
+                  <span className="jv-cand jv-inline">
+                    {summary.inline.map((part, i) => <span key={i} className={`jv-${part.kind}`} title={part.title}>{part.text}</span>)}
+                  </span>
+                )}
+                {summary.keys && (
+                  <span className="jv-cand jv-preview faint" data-selected="">{summary.keys}</span>
+                )}
+                <span className="jv-cand jv-preview faint" data-selected={summary.keys ? undefined : ''}>{summary.count}</span>
+              </span>
+            ) : (
+              <span className="jv-preview faint">{summary.count}</span>
+            )
           )}
         </button>
         <CopyValue value={value} />
@@ -254,8 +313,8 @@ function CollectionRow({ label, description, value, ancestors }: Row & { value: 
 
 const PAGE_SIZE = 50
 
-/** Read children only when disclosed, and mount one page at a time even for a wide array. */
-function Children({ value, ancestors, fields }: { value: object; ancestors: readonly object[]; fields?: ReturnType<typeof blockFields> }) {
+/** Read children only when disclosed, and mount one page at a time even for a wide object or array. */
+function Children({ value, ancestors, fields }: { value: object; ancestors: readonly object[]; fields?: ReturnType<typeof blockFieldMeta> }) {
   const [limit, setLimit] = useState(PAGE_SIZE)
   const keys = useMemo(() => (fields || Array.isArray(value) ? [] : Object.keys(value)), [fields, value])
   const count = fields?.length ?? (Array.isArray(value) ? value.length : keys.length)
@@ -265,7 +324,7 @@ function Children({ value, ancestors, fields }: { value: object; ancestors: read
     const field = fields?.[i]
     const name = field?.name ?? keys?.[i] ?? String(i)
     const label = Array.isArray(value) ? `[${i}]` : name
-    const child = field ? field.value : (value as Record<string, unknown>)[name]
+    const child = (value as Record<string, unknown>)[name]
     rows.push(<PropertyRow key={name} label={label} description={field?.description} value={child} ancestors={path} />)
   }
   return (
@@ -291,7 +350,7 @@ function PropertyRow({ value, ...row }: Row & { value: unknown }) {
   const kind = typeof value === 'boolean' || typeof value === 'number' ? typeof value : 'null'
   return (
     <div className="jv-row">
-      <span className="jv-key" title={description}>{label}: </span>
+      <span className="jv-key" title={description || label}>{label}: </span>
       <span className={`jv-${kind}`}>{text}</span>
     </div>
   )
@@ -315,84 +374,51 @@ export function BlockCard({
 }) {
   const [open, setOpen] = useState(!collapsedByDefault)
   const [raw, setRaw] = useState(false)
-  const rootRef = useRef<HTMLDivElement>(null)
   const id = `${block.schema}@${block.version}`
   useEffect(() => {
     if (registry && !schema) void board.findSchema(id)
   }, [registry, schema === undefined, id])
 
-  useEffect(() => {
-    if (!open || raw) return
-    const el = rootRef.current
-    if (!el) return
-    let frame = 0
-    const schedule = () => {
-      if (frame) return
-      frame = requestAnimationFrame(() => {
-        frame = 0
-        fitBlock(el)
-      })
-    }
-    fitBlock(el)
-    const ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(schedule)
-    ro?.observe(el)
-    const mo = typeof MutationObserver === 'undefined' ? null : new MutationObserver(schedule)
-    mo?.observe(el, { childList: true, subtree: true })
-    let alive = true
-    void document.fonts?.ready.then(() => { if (alive) schedule() })
-    return () => {
-      alive = false
-      ro?.disconnect()
-      mo?.disconnect()
-      cancelAnimationFrame(frame)
-    }
-  }, [open, raw, block.data])
-
   return (
-    <div ref={rootRef} className={open ? 'block' : 'block-closed'}>
+    <div className={open ? 'block' : 'block-closed'}>
       <div className="block-head">
         <button
           type="button"
           className="block-disclosure"
           aria-expanded={open}
-          title={open ? 'Collapse block' : 'Expand block'}
           onClick={() => setOpen(!open)}
+          title={open ? 'Collapse block' : 'Expand block'}
         >
           {open ? <ChevronDown size={12} strokeWidth={1.75} /> : <ChevronRight size={12} strokeWidth={1.75} />}
-          <span className="block-schema">
-            {block.schema}
-            <span className="faint">@{block.version}</span>
-          </span>
+          <span className="block-schema">{block.schema}</span>
           {!open && <span className="block-preview faint">{collectionPreview(block.data)}</span>}
         </button>
         {open && (
           <>
-            <Link to={`/settings/schemas/${id}`} className="block-schema-link faint" title={schema?.description ?? `Schema ${id}`}>
+            <Link to={`/settings/schemas/${encodeURIComponent(id)}`} className="block-schema-link faint" title={schema?.description ?? id}>
               schema
             </Link>
-            {registry && !schema && <span className="faint">unknown schema</span>}
             <span className="spacer" />
             <CopyValue value={block.data} />
             <button
               type="button"
               className={`tool${raw ? ' on' : ''}`}
+              title={raw ? 'Structured view' : 'Raw JSON'}
               aria-pressed={raw}
-              title={raw ? 'Show structured view' : 'Show raw JSON'}
               onClick={() => setRaw(!raw)}
             >
-              <Braces size={13} strokeWidth={1.75} />
+              <Braces size={12} strokeWidth={1.75} />
             </button>
           </>
         )}
       </div>
-      {open &&
-        (raw ? (
-          <pre className="block-raw" {...nativeMenu}>
-            {jsonCopyText(block.data) ?? 'JSON view unavailable'}
-          </pre>
+      {open && (
+        raw ? (
+          <pre className="json">{jsonCopyText(block.data) ?? 'JSON view unavailable'}</pre>
         ) : (
-          <Children value={block.data} ancestors={[]} fields={blockFields(block, schema)} />
-        ))}
+          <Children value={block.data} ancestors={[]} fields={blockFieldMeta(block, schema)} />
+        )
+      )}
     </div>
   )
 }

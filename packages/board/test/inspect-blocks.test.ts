@@ -23,11 +23,15 @@ describe('strings in a block', () => {
   it('recognizes only complete lossless object and array documents within the parse budget', () => {
     expect(structuredString(' \n {"a":[1, false]}\t')).toEqual({ a: [1, false] })
     expect(structuredString('[]'.padEnd(512_000))).toEqual([])
-    // >53-bit integers (including exponential / .0 notation) and non-finite numbers stay strings.
+    // >53-bit integers, non-finite numbers, underflow, precision-losing decimals, and huge zero exponents stay safe strings.
     expect(structuredString('{"order":{"id":9007199254740993}}')).toBeNull()
     expect(structuredString('{"order":{"id":9007199254740993e0}}')).toBeNull()
     expect(structuredString('{"order":{"id":9007199254740993.0}}')).toBeNull()
     expect(structuredString('{"huge":1e400}')).toBeNull()
+    expect(structuredString('[0e1000000000]')).toEqual([0])
+    expect(structuredString('[1e-400]')).toBeNull()
+    expect(structuredString('[9007199254740991.9]')).toBeNull()
+    expect(structuredString('[1.00000000000000001]')).toBeNull()
     expect(structuredString('{"id":"9007199254740993"}')).toEqual({ id: '9007199254740993' })
     for (const text of ['[]'.padEnd(512_001), '[] trailing', '{"a":', '{hello}', '42', 'false', 'null', '"[1]"']) {
       expect(structuredString(text)).toBeNull()
@@ -114,6 +118,17 @@ describe('collection previews', () => {
     expect(html).toContain('[ 500 items ]')
     expect(html).toContain('aria-label="Copy JSON"')
     expect(html).not.toContain('item-499')
+
+    // Top-level object pagination only reads values for the mounted page (first 50 fields).
+    const wide: Record<string, unknown> = {}
+    for (let i = 0; i < 60; i++) wide[`f${i}`] = i
+    Object.defineProperty(wide, 'f55', {
+      enumerable: true,
+      get() { throw new Error('read beyond first page') },
+    })
+    const wideHtml = card(wide)
+    expect(wideHtml).toContain('f0:')
+    expect(wideHtml).toContain('Show more (10 left)')
   })
 })
 

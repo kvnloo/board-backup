@@ -19,23 +19,46 @@ export function shortToken(value: string): { shown: string; shortened: boolean }
 /**
  * True when a non-JSON string is a single unbroken non-whitespace, non-control
  * token (such as a file path, URL, UUID, digest, or URI) suited to middle
- * truncation when collapsed.
+ * truncation when it overflows its row.
  */
 export function isCollapsibleToken(value: string): boolean {
   return value.length > 32 && !/[\s\p{Cc}\u2028\u2029]/u.test(value)
 }
 
-/** Split a collapsible token on Unicode code-point boundaries into an elidable prefix and preserved suffix. */
+/**
+ * Split a collapsible token on Unicode code-point boundaries into an elidable
+ * prefix and preserved suffix without allocating a code-point array for the
+ * whole string.
+ */
 export function tokenParts(value: string): { prefix: string; suffix: string } {
-  const chars = Array.from(value)
-  const suffixSize = Math.min(20, Math.floor(chars.length / 3))
-  return {
-    prefix: chars.slice(0, -suffixSize).join(''),
-    suffix: chars.slice(-suffixSize).join(''),
+  // For tokens >= 60 UTF-16 code units, 20 code points is always <= floor(codePoints / 3),
+  // so we only ever need to scan at most 20 code points backward from the end.
+  let target = 20
+  if (value.length < 60) {
+    let codePoints = 0
+    for (let i = 0; i < value.length; i++) {
+      const c = value.charCodeAt(i)
+      if (c >= 0xd800 && c <= 0xdbff && i + 1 < value.length) {
+        const next = value.charCodeAt(i + 1)
+        if (next >= 0xdc00 && next <= 0xdfff) i++
+      }
+      codePoints++
+    }
+    target = Math.min(20, Math.floor(codePoints / 3))
   }
+  let idx = value.length
+  for (let count = 0; count < target && idx > 0; count++) {
+    idx--
+    const c = value.charCodeAt(idx)
+    if (c >= 0xdc00 && c <= 0xdfff && idx > 0) {
+      const prev = value.charCodeAt(idx - 1)
+      if (prev >= 0xd800 && prev <= 0xdbff) idx--
+    }
+  }
+  return { prefix: value.slice(0, idx), suffix: value.slice(idx) }
 }
 
-// Match JSON strings or numeric tokens so we can detect numbers that lose precision in IEEE-754.
+// Match JSON string literals (skipped) or numeric tokens.
 const JSON_TOKEN_RE = /"(?:\\.|[^"\\])*"|(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)/g
 
 function hasLossyNumber(text: string): boolean {
@@ -44,31 +67,22 @@ function hasLossyNumber(text: string): boolean {
   while ((match = JSON_TOKEN_RE.exec(text)) !== null) {
     const raw = match[1]
     if (!raw) continue
-    const parsed = Number(raw)
-    if (!Number.isFinite(parsed) || Object.is(parsed, -0)) return true
-    // Check integral values (including exponential or `.0` notation like 9007199254740993e0 or 9007199254740993.0)
-    const expMatch = /^(-?)(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(raw)
-    if (!expMatch) continue
-    const sign = expMatch[1] ?? ''
-    const intPart = expMatch[2]!
-    const fracPart = expMatch[3] ?? ''
-    const exp = expMatch[4] ? Number(expMatch[4]) : 0
-    if (!Number.isSafeInteger(exp)) return true
-    const digits = (intPart + fracPart).replace(/^0+/, '') || '0'
-    const decimalShift = exp - fracPart.length
-    if (decimalShift >= 0) {
-      if (digits !== '0' && digits.length + decimalShift > 16) return true
-      const exact = BigInt(`${sign}${digits}${'0'.repeat(decimalShift)}`)
-      if (exact > BigInt(Number.MAX_SAFE_INTEGER) || exact < BigInt(Number.MIN_SAFE_INTEGER)) {
-        return true
-      }
-    } else {
-      const cut = digits.length + decimalShift
-      if (cut > 0 && digits.slice(cut).replace(/0+$/, '') === '') {
-        const exact = BigInt(`${sign}${digits.slice(0, cut)}`)
-        if (exact > BigInt(Number.MAX_SAFE_INTEGER) || exact < BigInt(Number.MIN_SAFE_INTEGER)) {
-          return true
-        }
+    const n = Number(raw)
+    // Reject non-finite numbers, -0, unsafe integers (covering plain, `.0`, and
+    // exponential forms), and nonzero literals that underflow to 0.
+    if (!Number.isFinite(n) || Object.is(n, -0)) return true
+    if (Number.isInteger(n) && !Number.isSafeInteger(n)) return true
+    if (n === 0 && /[1-9]/.test(raw.split(/[eE]/, 1)[0]!)) return true
+    // Reject fractional literals that lose precision on round-trip (e.g. 9007199254740991.9 or 1.00000000000000001).
+    if (/[.eE]/.test(raw) && !raw.startsWith('-0') && n !== 0) {
+      const [mantissa, expStr] = raw.split(/[eE]/)
+      const sigDigits = mantissa!.replace(/^-/, '').replace('.', '').replace(/^0+/, '').replace(/0+$/, '')
+      if (sigDigits.length > 15 && (!expStr || Math.abs(Number(expStr)) < 308)) {
+        // Only check precision loss when the literal carries >15 significant digits;
+        // 15 or fewer significant decimal digits always round-trip in IEEE-754 double.
+        const reparsed = n.toPrecision(Math.min(sigDigits.length, 21))
+        const reparsedSig = reparsed.split(/[eE]/)[0]!.replace(/^-/, '').replace('.', '').replace(/^0+/, '').replace(/0+$/, '')
+        if (reparsedSig !== sigDigits) return true
       }
     }
   }
@@ -78,14 +92,14 @@ function hasLossyNumber(text: string): boolean {
 /**
  * Only complete object and array JSON documents whose numbers survive IEEE-754
  * parsing without precision loss qualify. Scalar-looking strings and documents
- * with unsafe integers or non-finite numbers stay strings.
+ * with unsafe integers, underflow, or non-finite numbers stay strings.
  */
 export function structuredString(value: string): object | null {
   if (value.length > 512_000) return null
   const text = value.trim()
   if (!text.startsWith('{') && !text.startsWith('[')) return null
-  if (hasLossyNumber(text)) return null
   try {
+    if (hasLossyNumber(text)) return null
     const parsed: unknown = JSON.parse(text)
     return parsed !== null && typeof parsed === 'object' ? parsed : null
   } catch {
@@ -124,28 +138,48 @@ export function readableStringParts(value: string): StringPart[] {
   return parts
 }
 
-export function collectionCount(value: object): string {
-  if (Array.isArray(value)) return value.length === 1 ? '[ 1 item ]' : `[ ${value.length} items ]`
-  const n = Object.keys(value).length
-  if (!n) return '{}'
-  return n === 1 ? '{ 1 field }' : `{ ${n} fields }`
-}
-
-export function collectionPreview(value: object): string {
-  if (Array.isArray(value)) return collectionCount(value)
-  const keys = Object.keys(value)
-  if (!keys.length) return '{}'
+function keysPreview(keys: readonly string[]): string | null {
+  if (!keys.length) return null
   for (let n = Math.min(6, keys.length); n > 0; n--) {
     const names = keys.slice(0, n).join(', ')
     if (names.length <= 48) return `{ ${names}${n < keys.length ? ', …' : ''} }`
   }
-  return collectionCount(value)
+  return null
+}
+
+function countLabel(isArray: boolean, length: number): string {
+  if (isArray) return length === 1 ? '[ 1 item ]' : `[ ${length} items ]`
+  if (!length) return '{}'
+  return length === 1 ? '{ 1 field }' : `{ ${length} fields }`
+}
+
+/** Cheap summary for collapsed prose footnotes (never traverses field values). */
+export function collectionPreview(value: object): string {
+  if (Array.isArray(value)) return countLabel(true, value.length)
+  const keys = Object.keys(value)
+  return keysPreview(keys) ?? countLabel(false, keys.length)
 }
 
 export type InlinePart = {
   kind: 'key' | 'string' | 'number' | 'boolean' | 'null' | 'punct'
   text: string
   title?: string
+}
+
+export type CollectionSummary = {
+  inline: InlinePart[] | null
+  keys: string | null
+  count: string
+}
+
+/** Single-pass summary for closed collection rows: shares top-level key enumeration. */
+export function collectionSummary(value: object, maxChars = 180): CollectionSummary {
+  const isArray = Array.isArray(value)
+  const keys = isArray ? null : Object.keys(value)
+  const count = countLabel(isArray, isArray ? value.length : keys!.length)
+  const keysText = keys ? keysPreview(keys) : null
+  const inline = inlineParts(value, maxChars)
+  return { inline, keys: keysText, count }
 }
 
 /** Keep the preview bounded even when the closed collection contains large subtrees. */
