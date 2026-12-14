@@ -1,7 +1,10 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { caller, personToken, testBoard, workflowToken } from './harness.ts'
 import { fakeQueue } from './queue.ts'
 import { memory } from '../src/store/memory.ts'
+import { sqlTables } from '../src/store/sql.ts'
+import { sqliteDb } from '../src/store/sqlite-db.ts'
+import type { MessageTables } from '../src/store/types.ts'
 
 describe('creating a channel', () => {
   it('makes it once, however many ask at the same time', async () => {
@@ -517,6 +520,177 @@ describe('renaming a channel', () => {
     const canceled = await next('POST', `/schedules/${replying.id}/cancel`)
     expect([canceled.status, canceled.body.canceled, canceled.body.schedule.channel]).toEqual([200, true, 'channels/notes'])
     expect((await old('POST', `/schedules/${starting.id}/cancel`)).status).toBe(200)
+  })
+
+  /**
+   * `closed()`, with a thread in `lobby` that anyone reads, as two instances of one board, as two
+   * of a deployment's are: one log and one database, and each instance with its own tables over
+   * it. What a rename made on one changed, the other learns only from what it reads. `stage` sets
+   * up a moment on them: `read` and `during` hold the first instance's next read of its tables by
+   * that method until `during` ran, `landed` runs in the first instance's next post, once it's on
+   * the board and before it's answered, and while `behind` is pending no tables apply a rename.
+   */
+  async function closedTwice() {
+    const { log } = memory()
+    const db = sqliteDb(':memory:')
+    type Read = 'message' | 'threads' | 'roots'
+    const stage: { read?: Read | undefined; during?: () => Promise<unknown>; landed?: (() => Promise<unknown>) | undefined; behind?: Promise<void> } = {}
+    const tables = (first: boolean): MessageTables => {
+      const raw = sqlTables(db)
+      const reading = <A extends unknown[], T>(name: Read, read: (...args: A) => Promise<T>) => async (...args: A) => {
+        if (first && stage.read === name) {
+          stage.read = undefined
+          await stage.during!()
+        }
+        return read(...args)
+      }
+      type Applied = Parameters<MessageTables['apply']>[0]
+      const applying = <T>(apply: (event: Applied) => Promise<T>) => async (event: Applied) => {
+        if (event.type === 'channel.renamed') await stage.behind
+        return apply(event)
+      }
+      return {
+        ...raw,
+        message: reading('message', raw.message),
+        threads: reading('threads', raw.threads),
+        roots: reading('roots', raw.roots),
+        apply: applying(raw.apply),
+        // What writes a post hands it to the tables itself, right after it landed.
+        applyNext: applying(async (event) => {
+          const applied = await raw.applyNext(event)
+          const landed = first && event.type === 'message.posted' ? stage.landed : undefined
+          stage.landed = landed ? undefined : stage.landed
+          await landed?.()
+          return applied
+        }),
+      }
+    }
+    const [here, there] = [true, false].map((first) => testBoard({ store: { log, tables: tables(first), close: async () => {} } })) as [ReturnType<typeof testBoard>, ReturnType<typeof testBoard>]
+    const julian = caller(here.fetch, await personToken())
+    const ada = caller(here.fetch, await personToken('u_ada'))
+    const elsewhere = caller(there.fetch, await personToken())
+    const { grant: lock } = await here.createGrant({ principals: [{ kind: 'everyone' }], can: { 'security/': [] } })
+    await here.createGrant({ principals: [{ kind: 'user', userId: 'u_julian' }], can: { 'security/': 'all' } })
+    const root = (await julian('POST', '/messages', { channel: 'security', text: 'the key is hunter2' })).body.message
+    await julian('POST', '/messages', { channel: 'lobby', text: 'hello' })
+    let moves = 0
+    const path = () => (moves === 0 ? 'security' : `vault-${moves}`)
+    /** Renames the channel to a path it never had, on the other instance, or on the first one. */
+    const rename = async (on = elsewhere) => {
+      const from = path()
+      moves += 1
+      expect((await on('POST', '/channels/rename', { from, to: path() })).status).toBe(200)
+    }
+    return { here, there, julian, ada, elsewhere, lock, root, stage, rename, path }
+  }
+  const texts = (thread: { message: { text: string }; replies: { text: string }[] }) => thread.replies.map((reply) => reply.text)
+  const shown = (threads: { message: { text: string; channel: string } }[]) => threads.map(({ message }) => [message.text, message.channel]).sort()
+
+  it('answers no caller by grants from before a rename its read came after', async () => {
+    const { julian, ada, root, stage, rename, path } = await closedTwice()
+    // Each caller's grants are read, then the channel is renamed elsewhere, and then its message is read: where
+    // the channel is now, which the grants from before don't close.
+    const after = async <T>(read: 'message' | 'threads', call: () => Promise<T>) => {
+      stage.read = read
+      stage.during = () => rename()
+      const answered = await call()
+      expect(stage.read).toBeUndefined()
+      return answered
+    }
+    expect((await after('message', () => ada('GET', `/messages/${root.id}`))).status).toBe(404)
+    expect((await after('message', () => ada('POST', '/messages', { re: root.id, text: 'let me in' }))).status).toBe(404)
+    expect((await after('message', () => ada('POST', `/messages/${root.id}/reactions`, { emoji: 'eyes' }))).status).toBe(404)
+    expect(shown((await after('threads', () => ada('GET', '/threads'))).body.threads)).toEqual([['hello', 'lobby']])
+    // Whoever reads it under both names is answered, and writes once.
+    expect((await after('message', () => julian('GET', `/messages/${root.id}`))).body.message).toMatchObject({ text: 'the key is hunter2', channel: path() })
+    expect((await after('message', () => julian('POST', '/messages', { re: root.id, text: 'rotated' }))).status).toBe(201)
+    // The channels he may read were listed before the rename, and their threads read after it: none is missed.
+    expect(shown((await after('threads', () => julian('GET', '/threads'))).body.threads)).toEqual([['hello', 'lobby'], ['the key is hunter2', path()]])
+    const thread = (await julian('GET', `/messages/${root.id}`)).body
+    expect(texts(thread)).toEqual(['rotated'])
+    expect(thread.message.reactions).toEqual({})
+  })
+
+  it('writes once a reply that landed just before its channel was renamed', async () => {
+    const { julian, root, stage, rename, path } = await closedTwice()
+    // The reply is on the board, and the rename lands on its instance before the reply is answered.
+    let renamed = false
+    stage.landed = async () => {
+      await rename(julian)
+      renamed = true
+    }
+    const replied = await julian('POST', '/messages', { re: root.id, text: 'rotated' })
+    expect([renamed, replied.status, replied.body.message.text]).toEqual([true, 201, 'rotated'])
+    const thread = (await julian('GET', `/messages/${root.id}`)).body
+    expect(thread.replies.map((reply: { text: string; channel: string }) => [reply.text, reply.channel])).toEqual([['rotated', path()]])
+  })
+
+  /** Renames `lobby` away and the private channel to its path, on the other instance. */
+  const swapped = (elsewhere: ReturnType<typeof caller>) => async () => {
+    expect((await elsewhere('POST', '/channels/rename', { from: 'lobby', to: 'hall' })).status).toBe(200)
+    expect((await elsewhere('POST', '/channels/rename', { from: 'security', to: 'lobby' })).status).toBe(200)
+  }
+
+  it('lists nothing of a private channel renamed to a path the caller read, between listing her channels and reading them', async () => {
+    const { ada, elsewhere, stage } = await closedTwice()
+    stage.read = 'threads'
+    stage.during = swapped(elsewhere)
+    expect(shown((await ada('GET', '/threads')).body.threads)).toEqual([['hello', 'hall']])
+    expect(stage.read).toBeUndefined()
+  })
+
+  it('claims no task of a private channel renamed to a path the caller labels in, between listing her channels and reading their tasks', async () => {
+    const { julian, ada, elsewhere, stage } = await closedTwice()
+    expect((await julian('POST', '/tasks', { channel: 'security', text: 'rotate the key' })).status).toBe(201)
+    stage.read = 'roots'
+    stage.during = swapped(elsewhere)
+    const claimed = await ada('POST', '/tasks/claim', { channel: 'lobby', from: ['vercel:user:u_julian'] })
+    expect(stage.read).toBeUndefined()
+    expect([claimed.status, claimed.body.task]).toEqual([403, undefined])
+    expect((await julian('GET', '/tasks?state=ready')).body.tasks.map((task: { message: { text: string; channel: string } }) => [task.message.text, task.message.channel])).toEqual([['rotate the key', 'lobby']])
+    // With no rename under it, she takes what she may: a task of his, where she labels.
+    expect((await julian('POST', '/tasks', { channel: 'hall', text: 'water the plants' })).status).toBe(201)
+    expect((await ada('POST', '/tasks/claim', { channel: 'hall', from: ['vercel:user:u_julian'] })).body.task.text).toBe('water the plants')
+  })
+
+  it('reads no message at the path its channel left, where the tables are behind the rename', async () => {
+    const { there, julian, ada, elsewhere, lock, root, stage } = await closedTwice()
+    // The instance's tables have followed the whole log once: a read by ID waits for nothing more.
+    expect((await ada('GET', `/messages/${root.id}`)).status).toBe(404)
+    let apply!: () => void
+    stage.behind = new Promise((resolve) => (apply = resolve))
+    // The rename is in the log, the grants' lines with it, and no tables have applied it: `security` is closed to no one now.
+    const renaming = elsewhere('POST', '/channels/rename', { from: 'security', to: 'vault' })
+    await vi.waitFor(async () => expect((await cans(there))[lock.id]).toEqual({ 'vault/': [] }))
+    const reads = [ada('GET', `/messages/${root.id}`), ada('GET', '/threads?channel=security'), ada('GET', '/events?after=0&all=1'), julian('GET', `/messages/${root.id}`)]
+    setTimeout(apply, 50)
+    const [message, threads, events, his] = await Promise.all(reads)
+    expect([message!.status, threads!.body.threads, events!.body.events.map((event: { payload: { text: string } }) => event.payload.text)]).toEqual([404, [], ['hello']])
+    expect(his!.body.message).toMatchObject({ text: 'the key is hunter2', channel: 'vault' })
+    expect((await renaming).status).toBe(200)
+  })
+
+  it('shows a feed that waits nothing of a private channel renamed meanwhile, and its readers all of it', async () => {
+    const { julian, ada, elsewhere, rename, path } = await closedTwice()
+    const head = (await julian('GET', '/events?all=1')).body.cursor
+    const started = Date.now()
+    const waiting = [ada, julian].map((who) => who('GET', `/events?after=${head}&all=1&wait=20`))
+    // Both wait with the grants they came with, which close `security` and no other path.
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    await rename()
+    // A new thread there: nothing of it was on the board before, so only the rename says where it is.
+    await elsewhere('POST', '/messages', { channel: path(), text: 'the new key is hunter3' })
+    const [hers, his] = await Promise.all(waiting)
+    // Each was read again with what its caller may read now, and answered then: neither waited on.
+    expect(Date.now() - started).toBeLessThan(10_000)
+    expect(hers!.body.events).toEqual([])
+    expect((await ada('GET', `/events?after=${hers!.body.cursor}&all=1`)).body.events).toEqual([])
+    // He is told of both, in that answer or the next.
+    const told = [...his!.body.events, ...(await julian('GET', `/events?after=${his!.body.cursor}&all=1`)).body.events]
+    expect(told.map((event: { type: string; payload: { to?: string; text?: string } }) => [event.type, event.payload.to ?? event.payload.text])).toEqual([
+      ['channel.renamed', path()],
+      ['message.posted', 'the new key is hunter3'],
+    ])
   })
 
   it('renames once, however many ask at the same time', async () => {

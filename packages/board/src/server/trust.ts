@@ -21,15 +21,17 @@ import {
 } from './auth.ts'
 import type { Identity, Trust } from './backend.ts'
 import type { Decided } from './policy.ts'
+import type { Renames } from './renames.ts'
 import { whileHeadMoves } from './writes.ts'
 import { badRequest, forbidden, HttpError, notFound } from './errors.ts'
 
 /** A grant as the fold keeps it: `event` is the index of the event that made it, null for the one the board starts with. */
 type GrantRow = { id: number; event: number | null; principals: GrantPrincipal[]; can: WrittenCan; by: string | null; at: number | null }
-/** Grants by ID, and the next ID. The log keeps every event. */
+/** Grants by ID, the next ID, and the board's newest rename these grants have: its index in the board's log, 0 before any. The log keeps every event. */
 export type AccessState = {
   grants: Record<string, GrantRow>
   nextGrant: number
+  renamed: number
 }
 
 /**
@@ -53,7 +55,7 @@ const STARTING_GRANTS: Record<string, GrantRow> = {
 }
 
 /** The access session before its first event: the grants every board starts with. */
-export const startingAccess = (): AccessState => ({ grants: structuredClone(STARTING_GRANTS), nextGrant: 4 })
+export const startingAccess = (): AccessState => ({ grants: structuredClone(STARTING_GRANTS), nextGrant: 4, renamed: 0 })
 
 /** The access session's fold. */
 export function foldAccess(state: AccessState, event: AccessEvent): AccessState {
@@ -80,14 +82,17 @@ export function foldAccess(state: AccessState, event: AccessEvent): AccessState 
     case 'grant.deleted':
       delete state.grants[event.payload.id]
       break
+    case 'channel.renamed':
+      state.renamed = Math.max(state.renamed, event.payload.index)
+      break
   }
   return state
 }
 
 export const accessReducer = reducer({
   contract: accessContract,
-  // v4 since it keeps no tokens: the grants are folded again from the log, without them.
-  name: 'board.access.v4',
+  // v5 folds `channel.renamed`: a snapshot an older deployment made may have passed one by.
+  name: 'board.access.v5',
   initialState: startingAccess(),
 }).fold(foldAccess)
 
@@ -426,6 +431,8 @@ export function createTrust(options: {
   team: () => Promise<string | null>
   /** Whether board()'s verifier names people by their logins: a grant then names a user by one. */
   logins?: () => boolean
+  /** What the instance knows of the board's renames: each read of the grants tells it the newest they have. */
+  renames: Renames
 }) {
   const logins = () => options.logins?.() ?? false
   const accessIn: AccessIn = (principal, grants) => options.accessNow(principal, grants)
@@ -435,9 +442,20 @@ export function createTrust(options: {
   /** The grants as they are now, and the index a conditional write holds them at. */
   const latest = () => session.state(accessReducer, { through: 'latest' })
 
+  /** The board's newest rename the grants in each array `grants()` answered had. */
+  const renamedIn = new WeakMap<readonly StoredGrant[], number>()
   const trust: Trust = {
     async grants(): Promise<StoredGrant[]> {
-      return Object.values((await read()).grants).map(storedGrant)
+      const state = await read()
+      const grants = Object.values(state.grants).map(storedGrant)
+      renamedIn.set(grants, state.renamed)
+      options.renames.saw(state.renamed)
+      return grants
+    },
+    // An access decided from these grants answers by a channel's path only until a newer rename is seen.
+    decided(access, grants) {
+      const at = renamedIn.get(grants)
+      return at === undefined ? access : options.renames.guarded(access, at)
     },
   }
 
@@ -526,20 +544,26 @@ export function createTrust(options: {
     /**
      * The grants' half of a channel's rename: the write that puts the lines that decided the
      * channel at its new path and takes them out at its old one, for `appendTogether` to make
-     * with the write that moves the channel, both or neither. Null when no line changes. It
-     * holds the grants at the index it read them, so a grant written since refuses both writes
-     * and whoever renames looks again. A 409 `channel_granted` when the channel couldn't keep
-     * its access, and a 403 for a caller that couldn't change grants so itself (`mayRename`).
-     * `renamedGrants`' rule, which Vercel's API runs in the rename itself.
+     * with the write that moves the channel, both or neither. It ends with `channel.renamed`,
+     * which says where in the board's log the rename is (`at`), also when no line changes: every
+     * read of the grants then says which renames they have. It holds the grants at the index it
+     * read them, so a grant written since refuses both writes and whoever renames looks again.
+     * A 409 `channel_granted` when the channel couldn't keep its access, and a 403 for a caller
+     * that couldn't change grants so itself (`mayRename`). `renamedGrants`' rule, which Vercel's
+     * API runs in the rename itself.
      */
-    async renameLines(identity: Identity, rename: Renaming) {
+    async renameLines(identity: Identity, rename: Renaming, at: number) {
       const { state, index } = await latest()
       const before = Object.values(state.grants).map(storedGrant)
       const result = renamedGrants({ grants: before, ...rename })
       if ('refused' in result) throw renameRefused(result.refused, rename, lists(identity))
       await mayRename(identity, rename, result.patterns, before, withCans(before, result.then), accessIn)
-      if (result.then.length === 0) return null
-      return { server, sessionId: ACCESS_SESSION, ifLastIndex: index, events: result.then.map((change) => canSet(state, change, identity)) }
+      return {
+        server,
+        sessionId: ACCESS_SESSION,
+        ifLastIndex: index,
+        events: [...result.then.map((change) => canSet(state, change, identity)), { type: 'channel.renamed' as const, payload: { index: at, by: identity.actor.id } }],
+      }
     },
     async revokeGrant(identity: Identity, { id, lockMeOut }: Protocol['revokeGrant']['input']): Promise<Protocol['revokeGrant']['output']> {
       return whileHeadMoves(async () => {

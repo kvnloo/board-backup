@@ -6,7 +6,6 @@ import type { BoardEvent } from '../contract/events.ts'
 import type { Link } from '../contract/external.ts'
 import { FULL_ACCESS, type Access } from './access.ts'
 import { hasCriteria } from './watch-spec.ts'
-import { channelsReducer } from '../contract/reducers.ts'
 import { assignedBy, foldActors, foldMessages, iso, needsBy, type Actor, type ActorsState, type ChannelsState, type Message, type MessagesState, type Task } from '../contract/folds.ts'
 import { blocksIn } from '../contract/blocks.ts'
 import { authorView, type Author } from '../contract/schemas.ts'
@@ -485,6 +484,8 @@ export class FeedProjection {
     const { id, before, after } = foldEvent(this.messages, this.actors, event)
     if (event.type === 'channel.renamed') {
       this.renamed = true
+      // An access decided before it answers nothing from here on: the feed is read again with the reader's access as it is now.
+      this.reads.renames.saw(event.index)
       await this.moved(event.index, signal)
     }
     const where = id === null ? undefined : this.now.get(id)
@@ -549,7 +550,7 @@ export type FeedOptions = {
 
 /** Where a feed starts: `after`, or the head when it's omitted or past it. And whether a channel was ever renamed. */
 async function start(options: FeedOptions): Promise<{ index: number; renamed: boolean }> {
-  const { index: head, state } = await options.session.state(channelsReducer)
+  const { index: head, state } = await options.reads.channels()
   return { index: options.after === undefined || options.after >= head ? head : options.after, renamed: wasRenamed(state) }
 }
 
@@ -566,7 +567,7 @@ const LAST_PAGES = 10
  * most, so a filter that matches little on a busy board can answer fewer.
  */
 export async function lastFeed(options: FeedOptions, last: number, signal: AbortSignal): Promise<{ events: BoardEventView[]; cursor: number }> {
-  const { index: head, state } = await options.session.state(channelsReducer)
+  const { index: head, state } = await options.reads.channels()
   const renamed = wasRenamed(state)
   let events: BoardEventView[] = []
   for (let to = head, pages = 0; to >= 1 && events.length < last && pages < LAST_PAGES; pages++) {

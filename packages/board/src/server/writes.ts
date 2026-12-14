@@ -1,7 +1,7 @@
 import { derivedId } from '../client/ids.ts'
 import { ALONG_MAX, type BoardEvent } from '../contract/events.ts'
 import type { Link, Origin } from '../contract/external.ts'
-import { actorsReducer, channelsReducer } from '../contract/reducers.ts'
+import { actorsReducer } from '../contract/reducers.ts'
 import { foldMessages, type Actor, type ActorsState, type Channel, type Message, type MessagesState, type Task } from '../contract/folds.ts'
 import { own } from '../contract/own.ts'
 import { EDITED_HOLD, type Attachment, type Author, type Labels } from '../contract/schemas.ts'
@@ -552,6 +552,8 @@ async function unclaimed(ctx: WriteContext, target: SyncTarget, thread: string, 
  */
 export async function untilApplied(ctx: WriteContext, rows: readonly { index: number }[]) {
   if (rows.length === 0) return
+  // From here the write stands: a rename seen under it has it answered as it is, never run again.
+  ctx.reads.renames.landed()
   const events = ([...rows] as unknown as BoardEvent[]).sort((a, b) => a.index - b.index)
   const last = events.at(-1)!.index
   try {
@@ -626,7 +628,7 @@ export async function whileHeadMoves<T>(attempt: () => Promise<T>): Promise<T> {
 }
 
 /** How many times a conditional write looks again, as the board moves on, before it gives up. */
-const CONDITIONAL_TRIES = 10
+export const CONDITIONAL_TRIES = 10
 
 /** A reply's `after`: nothing came after it in the thread, as of the index the read reflects. */
 const nothingAfter = (ctx: WriteContext, root: number, after: number) => async () => {
@@ -896,7 +898,7 @@ export async function writeChannel(ctx: WriteContext, input: { identity: Identit
     { type: 'channel.created', payload: { channel: input.path, by: input.identity.author } },
   ]
   const made = await whileHeadMoves<{ found: Channel } | { rows: Awaited<ReturnType<typeof appendIfLast>> }>(async () => {
-    const { state, index } = await ctx.session.state(channelsReducer, { through: 'latest' })
+    const { state, index } = await ctx.reads.channels({ through: 'latest' })
     const found = own(state.byPath, input.path)
     // Only while nothing has landed since it looked: a post or a create in between makes it look again.
     return found ? { found } : { rows: await appendIfLast(ctx.session, index, events) }
@@ -934,7 +936,7 @@ export async function writeRename(ctx: WriteContext, input: { identity: Identity
     return { from: others.some((path) => path.startsWith(`${from}/`)), to: others.some((path) => path.startsWith(`${to}/`)) }
   }
   const { channel, rows } = await whileHeadMoves(async () => {
-    const { state, index } = await ctx.session.state(channelsReducer, { through: 'latest' })
+    const { state, index } = await ctx.reads.channels({ through: 'latest' })
     const found = own(state.byPath, from)
     if (!found) throw new HttpError(404, 'channel_not_found', `no channel ${from}`)
     if (own(state.byPath, to)) throw new HttpError(409, 'channel_exists', `${to} is a channel already`)

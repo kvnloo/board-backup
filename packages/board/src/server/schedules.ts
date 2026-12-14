@@ -517,6 +517,7 @@ export function createSchedules(options: { store?: A2Store | undefined; schedule
           ...(identity.principal.access.readable(channel!) ? {} : { blind: true as const }),
         },
       })
+      writes.reads.renames.landed()
       const { state } = await session.state(schedulesReducer)
       // Armed here too, not only by the arming consumer: an earlier deployment that drains the schedules first would arm it there, where it never sends.
       const created = state.byId[row!.index]!
@@ -539,6 +540,7 @@ export function createSchedules(options: { store?: A2Store | undefined; schedule
       if (!createdBy(schedule!, identity)) authorize(identity.principal.access, 'manage', schedule!.channel, missing)
       const canceled = schedule!.next !== null
       if (canceled) await session.append({ type: 'schedule.canceled', payload: { id, by: identity.author, reason: 'canceled' } })
+      if (canceled) writes.reads.renames.landed()
       const { state: after } = await session.state(schedulesReducer)
       const { state: actors } = await writes.session.state(actorsReducer)
       return { schedule: scheduleView({ ...after.byId[id]!, channel: schedule!.channel }, actors), canceled }

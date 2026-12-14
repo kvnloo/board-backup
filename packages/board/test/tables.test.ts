@@ -332,6 +332,8 @@ function conformance(open: () => Promise<MessageTables>) {
     const { messages } = fold(events)
     expect(await tables.position()).toBe(events.length)
     for (const message of Object.values(messages.byId)) expect(await tables.message(message.id)).toEqual(message)
+    // What they read says the newest rename applied, which a board holds its grants to.
+    expect(tables.renamed()).toBe(events.findLast((event) => event.type === 'channel.renamed')!.index)
     for (const root of Object.values(messages.byId).filter((m) => m.re === null)) {
       const expected = [root, ...(messages.replies[root.id] ?? []).map((id) => messages.byId[id]!)]
       expect(await tables.thread(root.id)).toEqual(expected)
@@ -657,6 +659,38 @@ describe('the SQL tables', () => {
     expect(await found(['vercel:user:u_sam'])).toEqual([])
     expect((await upgraded.tables.threads({ mentions: { terms: ['sam'], prefixes: [] } }, { limit: 10 })).threads.map((t) => t.root.text)).toEqual(['@sam can you look?'])
     await upgraded.close()
+  })
+
+  it('tell an instance that applied none of it the newest rename applied, with each read that finds a message', async () => {
+    const events = history(1, 400)
+    const db = sqliteDb(':memory:')
+    const writer = sqlTables(db)
+    expect(writer.renamed()).toBe(0)
+    for (const event of events) await writer.apply(event)
+    const renamed = events.findLast((event) => event.type === 'channel.renamed')!.index
+    const { messages, sync } = fold(events)
+    const root = Object.values(messages.byId).find((message) => message.re === null && !message.deleted)!
+    const file = Object.values(messages.byId).flatMap((message) => (message.deleted ? [] : message.attachments))[0]!
+    const reads: Record<string, (tables: MessageTables) => Promise<unknown>> = {
+      message: (tables) => tables.message(root.id),
+      byEventId: (tables) => tables.byEventId(root.thread),
+      messagesAt: (tables) => tables.messagesAt([root.id], events.length),
+      channelsOf: (tables) => tables.channelsOf([root.id]),
+      thread: (tables) => tables.thread(root.id),
+      messages: (tables) => tables.messages({}, { limit: 1 }),
+      threads: (tables) => tables.threads({}, { limit: 1 }),
+      roots: (tables) => tables.roots({}, { limit: 1 }),
+      syncOf: (tables) => tables.syncOf(Object.keys(sync.threads)[0]!),
+      withAttachment: (tables) => tables.withAttachment(file.id),
+    }
+    for (const [name, read] of Object.entries(reads)) {
+      // Tables of its own over the same database, as another instance has: it applied nothing.
+      const reader = sqlTables(db)
+      expect(reader.renamed(), name).toBe(0)
+      await read(reader)
+      expect(reader.renamed(), name).toBe(renamed)
+    }
+    await writer.close()
   })
 
   it("never fold a writer's event onto what it read before the event ahead of it landed", async () => {

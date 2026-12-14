@@ -30,7 +30,7 @@ export const channelsReducer = reducer({
   contract: boardContract,
   // v3 folds `channel.renamed`, as v2 did `channel.created`: a snapshot an older deployment made may have passed one by.
   name: 'board.channels.v3',
-  initialState: { byPath: {}, moved: {} } as ChannelsState,
+  initialState: { byPath: {}, moved: {}, renamed: 0 } as ChannelsState,
 }).fold((state, event) => {
   const { byPath } = state
   if (event.type === 'channel.created') {
@@ -46,6 +46,7 @@ export const channelsReducer = reducer({
     entry.path = to
     setOwn(byPath, to, entry)
     ;(own(state.moved, from) ?? setOwn(state.moved, from, [])).push({ to, index: event.index })
+    state.renamed = event.index
     return state
   }
   if (event.type !== 'message.posted') return state

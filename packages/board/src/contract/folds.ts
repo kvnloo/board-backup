@@ -396,6 +396,8 @@ export type ChannelsState = {
   byPath: Record<string, Channel>
   /** Each path a channel was renamed from → where it went and at which event, oldest first. */
   moved: Record<string, { to: string; index: number }[]>
+  /** The index of the newest rename, 0 before any. */
+  renamed: number
 }
 
 /**

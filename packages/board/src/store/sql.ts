@@ -27,6 +27,14 @@ export type Db = {
 
 /** The projection's name in `board_positions`, and the A2 consumer that runs it. */
 export const TABLES_CONSUMER = 'board-tables'
+/** Beside it in `board_positions`: the log index of the newest `channel.renamed` the tables have applied. */
+const RENAMED = 'board-tables:renamed'
+/**
+ * That index, as a column of a read that says where a message is: the rename its rows are no
+ * older than, from the statement's own snapshot, so a reader learns of a rename with the first
+ * row that it moved.
+ */
+const RENAMED_COLUMN = `(select log_index from board_positions where consumer = '${RENAMED}') as renamed`
 
 /** The tables, as statements for one dialect. */
 export function ddl(dialect: Dialect): string[] {
@@ -241,6 +249,15 @@ export function sqlTables(db: Db): MessageTables {
   const positionSql: Sql = { text: 'select log_index from board_positions where consumer = $1', values: [TABLES_CONSUMER] }
   const position = (rows: Record<string, unknown>[]) => (rows[0] ? Number(rows[0].log_index) : 0)
 
+  /** The newest rename a read here found applied: what `renamed()` answers. */
+  let renamed = 0
+  /** `rows`, of a read with `RENAMED_COLUMN`: the rename they're no older than is noted. */
+  const noted = (rows: Record<string, unknown>[]) => {
+    const at = rows[0]?.renamed
+    if (at !== null && at !== undefined && Number(at) > renamed) renamed = Number(at)
+    return rows
+  }
+
   const claim = (index: number): Sql => ({
     text: `insert into board_positions (consumer, log_index) values ($1, $2)
   on conflict (consumer) do update set log_index = excluded.log_index
@@ -256,7 +273,7 @@ export function sqlTables(db: Db): MessageTables {
   })
 
   async function row(id: number) {
-    const [found] = await db.all({ text: 'select data, channel, replies, at from board_messages where id = $1', values: [id] })
+    const [found] = noted(await db.all({ text: `select data, channel, replies, at, ${RENAMED_COLUMN} from board_messages where id = $1`, values: [id] }))
     return found
   }
 
@@ -401,9 +418,18 @@ export function sqlTables(db: Db): MessageTables {
     ])
     const written = payload(event, change, sync)
     // A rename moves every message of the channel in one statement: their rows, not their data.
+    // And it says so beside the position, in the same commit: a read that finds a message moved finds that too.
     const moved: Sql[] =
       event.type === 'channel.renamed'
-        ? [{ text: 'update board_messages set channel = $1 where channel = $2', values: [event.payload.to, event.payload.from] }]
+        ? [
+            { text: 'update board_messages set channel = $1 where channel = $2', values: [event.payload.to, event.payload.from] },
+            {
+              text: `insert into board_positions (consumer, log_index) values ($1, $2)
+  on conflict (consumer) do update set log_index = excluded.log_index
+  where board_positions.log_index < excluded.log_index`,
+              values: [RENAMED, event.index],
+            },
+          ]
         : []
     return db.commit(next ? claimNext(event.index) : claim(event.index), [...statements(event.index, written), ...moved])
   }
@@ -424,7 +450,7 @@ export function sqlTables(db: Db): MessageTables {
     // Backward, one more than the page: whether it's there says if an older page is.
     const limit = page.after !== undefined ? page.limit : page.limit + 1
     return {
-      text: `select r.data as data, r.channel as channel, r.replies as replies, r.at as at, l.data as last
+      text: `select r.data as data, r.channel as channel, r.replies as replies, r.at as at, l.data as last, ${RENAMED_COLUMN}
 from board_messages r left join board_messages l on l.id = r.at and r.at <> r.id
 where ${where.join(' and ')}
 order by r.at ${order}, r.id ${order} limit ${p.add(limit)}`,
@@ -440,7 +466,7 @@ order by r.at ${order}, r.id ${order} limit ${p.add(limit)}`,
     if (page.after !== undefined) where.push(`m.id > ${p.add(page.after)}`)
     const order = page.after !== undefined ? 'asc' : 'desc'
     return {
-      text: `select m.data as data, m.channel as channel, m.replies as replies, l.data as last
+      text: `select m.data as data, m.channel as channel, m.replies as replies, l.data as last, ${RENAMED_COLUMN}
 from board_messages m left join board_messages l on l.id = m.at and m.at <> m.id
 where ${where.join(' and ')}
 order by m.id ${order} limit ${p.add(page.limit)}`,
@@ -461,6 +487,8 @@ order by m.id ${order} limit ${p.add(page.limit)}`,
       return position(await db.all(positionSql))
     },
 
+    renamed: () => renamed,
+
     async apply(event) {
       // Applied already, most often by the writer that wrote it: skip the reads.
       if (position(await db.all(positionSql)) >= event.index) return
@@ -474,7 +502,7 @@ order by m.id ${order} limit ${p.add(page.limit)}`,
     },
 
     async byEventId(eventId) {
-      const [found] = await db.all({ text: 'select data, channel from board_messages where event_id = $1', values: [clean(eventId)] })
+      const [found] = noted(await db.all({ text: `select data, channel, ${RENAMED_COLUMN} from board_messages where event_id = $1`, values: [clean(eventId)] }))
       return parse(found)
     },
 
@@ -483,19 +511,19 @@ order by m.id ${order} limit ${p.add(page.limit)}`,
       if (ids.length === 0) return out
       const p = new Params()
       const rows = await db.all({
-        text: `select v.message_id as id, v.data as data, m.channel as channel from board_versions v
+        text: `select v.message_id as id, v.data as data, m.channel as channel, ${RENAMED_COLUMN} from board_versions v
 join board_messages m on m.id = v.message_id
 where v.message_id in (${p.list([...new Set(ids)])})
   and v.log_index = (select max(w.log_index) from board_versions w where w.message_id = v.message_id and w.log_index <= ${p.add(index)})`,
         values: p.values,
       })
-      for (const found of rows) out.set(Number(found.id), parse(found)!)
+      for (const found of noted(rows)) out.set(Number(found.id), parse(found)!)
       return out
     },
 
     async thread(root) {
-      const rows = await db.all({ text: 'select data, channel from board_messages where id = $1 or re = $1 order by id', values: [root] })
-      return rows.map((found) => parse(found)!)
+      const rows = await db.all({ text: `select data, channel, ${RENAMED_COLUMN} from board_messages where id = $1 or re = $1 order by id`, values: [root] })
+      return noted(rows).map((found) => parse(found)!)
     },
 
     async messages(filter, page) {
@@ -506,18 +534,18 @@ where v.message_id in (${p.list([...new Set(ids)])})
       if (page.after !== undefined) where.push(`m.id > ${p.add(page.after)}`)
       const order = page.after !== undefined ? 'asc' : 'desc'
       const query: Sql = {
-        text: `select m.data as data, m.channel as channel from board_messages m${where.length ? ` where ${where.join(' and ')}` : ''} order by m.id ${order} limit ${p.add(page.limit)}`,
+        text: `select m.data as data, m.channel as channel, ${RENAMED_COLUMN} from board_messages m${where.length ? ` where ${where.join(' and ')}` : ''} order by m.id ${order} limit ${p.add(page.limit)}`,
         values: p.values,
       }
       const [positions, rows] = await db.read([positionSql, query])
-      const messages = rows!.map((found) => parse(found)!)
+      const messages = noted(rows!).map((found) => parse(found)!)
       return { messages: page.after !== undefined ? messages : messages.reverse(), position: position(positions!) }
     },
 
     async threads(filter, page) {
       if (filter.mentions) await mentionsReady()
       const [positions, rows] = await db.read([positionSql, threadsQuery(filter, page)])
-      const listed = rows!.map((found) => ({ ...summary(found), at: Number(found.at) }))
+      const listed = noted(rows!).map((found) => ({ ...summary(found), at: Number(found.at) }))
       if (page.after !== undefined) return { threads: listed.map(({ at: _, ...thread }) => thread), position: position(positions!) }
       const shown = listed.slice(0, page.limit)
       const oldest = shown.at(-1)
@@ -527,16 +555,18 @@ where v.message_id in (${p.list([...new Set(ids)])})
 
     async roots(filter, page) {
       const [positions, rows] = await db.read([positionSql, rootsQuery(filter, page)])
-      const threads = rows!.map(summary)
+      const threads = noted(rows!).map(summary)
       return { threads: page.after !== undefined ? threads : threads.reverse(), position: position(positions!) }
     },
 
     async syncOf(thread) {
       // Its channel is its root's, where a rename moves it: a thread's key is its root's event ID.
-      const [found] = await db.all({
-        text: 'select s.data as data, m.channel as channel from board_sync_threads s left join board_messages m on m.event_id = s.thread where s.thread = $1',
-        values: [clean(thread)],
-      })
+      const [found] = noted(
+        await db.all({
+          text: `select s.data as data, m.channel as channel, ${RENAMED_COLUMN} from board_sync_threads s left join board_messages m on m.event_id = s.thread where s.thread = $1`,
+          values: [clean(thread)],
+        }),
+      )
       if (!found) return null
       const synced = JSON.parse(String(found.data)) as SyncedThread
       if (typeof found.channel === 'string') synced.channel = found.channel
@@ -547,8 +577,8 @@ where v.message_id in (${p.list([...new Set(ids)])})
       const out = new Map<number, string>()
       if (ids.length === 0) return out
       const p = new Params()
-      const rows = await db.all({ text: `select id, channel from board_messages where id in (${p.list([...new Set(ids)])})`, values: p.values })
-      for (const found of rows) out.set(Number(found.id), String(found.channel))
+      const rows = await db.all({ text: `select id, channel, ${RENAMED_COLUMN} from board_messages where id in (${p.list([...new Set(ids)])})`, values: p.values })
+      for (const found of noted(rows)) out.set(Number(found.id), String(found.channel))
       return out
     },
 
@@ -587,12 +617,12 @@ where v.message_id in (${p.list([...new Set(ids)])})
 
     async withAttachment(attachment) {
       const rows = await db.all({
-        text: `select m.data as data, m.channel as channel from board_messages m
+        text: `select m.data as data, m.channel as channel, ${RENAMED_COLUMN} from board_messages m
 where exists (select 1 from board_terms t where t.message_id = m.id and t.term = '${ATTACHMENT}' and t.value = $1)
 order by m.id`,
         values: [clean(attachment)],
       })
-      return rows.map((found) => parse(found)!)
+      return noted(rows).map((found) => parse(found)!)
     },
 
     close: () => db.close(),

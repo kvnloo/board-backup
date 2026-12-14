@@ -50,6 +50,12 @@ export type ThreadSummary = { root: Message; replies: number; last: Message | nu
 export interface MessageTables {
   /** The last log index applied. */
   position(): Promise<number>
+  /**
+   * The newest `channel.renamed` these tables are known to have applied, by its log index: 0
+   * before any. Each read that says where a message is brings it up to date from the snapshot
+   * its rows are of, so right after a read, none of its rows is of a rename newer than this.
+   */
+  renamed(): number
   /** Applies one board event, exactly once: an event at or below the position changes nothing. */
   apply(event: BoardEvent): Promise<void>
   /**

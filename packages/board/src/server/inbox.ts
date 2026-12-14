@@ -7,7 +7,7 @@ import type { BoardEvent } from '../contract/events.ts'
 import { channelOfPost, pathNow, type Message } from '../contract/folds.ts'
 import { mentionedActors, mentionTerm } from '../contract/mentions.ts'
 import { own, setOwn } from '../contract/own.ts'
-import { actorsReducer, assignedReducer, channelsReducer } from '../contract/reducers.ts'
+import { actorsReducer, assignedReducer } from '../contract/reducers.ts'
 import { authorize, type Access } from './access.ts'
 import type { Known } from './auth.ts'
 import type { BoardSession } from './a2.ts'
@@ -290,7 +290,7 @@ export function createInbox(options: { store?: A2Store | undefined }) {
 
   /** Where the board's log is now, with its channels and every rename of one up to there. */
   const head = async () => {
-    const { index, state } = await board().session.state(channelsReducer)
+    const { index, state } = await board().reads.channels()
     return { end: index, channels: state }
   }
 
