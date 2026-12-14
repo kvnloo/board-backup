@@ -6,7 +6,8 @@ import type { GrantPrincipal } from './auth.ts'
 /**
  * Who asks, as a verified token says, in the terms grants name them by. A repository's runs are
  * one actor, and so are an issuer's tokens for one `sub`, though a grant may ask more of a token
- * than which actor it's for (a branch, a workflow, another claim). With `every`, the caller is
+ * than which actor it's for (a branch, a workflow, another claim). An issuer's token made out to
+ * something other than the board carries its `audiences`. With `every`, the caller is
  * every token of its actor at once, and `grantAccess` answers what any of them may do, added up.
  * That's what an actor's inbox is filled by, never what a request is shown.
  */
@@ -14,7 +15,7 @@ export type Caller =
   | { kind: 'user'; userId: string }
   | { kind: 'project'; projectId: string; environment: string; teamId?: string }
   | { kind: 'github'; repository: string; repositoryId?: string; workflowRef?: string; ref?: string; event?: string; every?: true }
-  | { kind: 'oidc'; issuer: string; claims: Readonly<Record<string, unknown>>; every?: true }
+  | { kind: 'oidc'; issuer: string; claims: Readonly<Record<string, unknown>>; audiences?: readonly string[]; every?: true }
   | { kind: 'app'; clientId: string }
 
 /** A grant as the decision reads it: whom it names, and what it gives where. */
@@ -89,6 +90,11 @@ export function levelOf(principal: GrantPrincipal, facts: Pick<GrantFacts, 'call
     case 'oidc':
       return caller.kind === 'oidc' &&
         caller.issuer === principal.issuer &&
+        // A token made out to the board fits any grant on its issuer. One made out to something else
+        // fits only a grant that names that audience, so naming one opens it for that grant alone.
+        (caller.audiences === undefined ||
+          (principal.audience !== undefined && caller.audiences.includes(principal.audience)) ||
+          (caller.every === true && Object.hasOwn(principal.claims, 'sub'))) &&
         Object.entries(principal.claims).every(([name, allowed]) => {
           // Any token of a subject: a grant that names the subject matches by it alone. One that names none is matched as written.
           if (caller.every && name !== 'sub' && Object.hasOwn(principal.claims, 'sub')) return true

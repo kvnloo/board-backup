@@ -140,6 +140,24 @@ describe('grantAccess', () => {
     expect([token(staging), token({ ...staging, every: true })]).toEqual([false, true])
   })
 
+  it("matches an issuer's token made out to another audience only by a grant that names it, and every token of its subject by any", () => {
+    const issuer = 'https://login.microsoftonline.com/tenant/v2.0'
+    const sub = 'agent'
+    const forAudience: DecidingGrant = { principals: [{ kind: 'oidc', issuer, claims: { sub }, audience: 'api://board' }], can: { 'ci/': ['post'] } }
+    const forBoard: DecidingGrant = { principals: [{ kind: 'oidc', issuer, claims: { sub } }], can: { 'ops/': ['read'] } }
+    const can = (caller: GrantFacts['caller']) => grantAccess({ caller, grants: [forAudience, forBoard] })?.caller.summary() ?? null
+    const token = { kind: 'oidc', issuer, claims: { sub } } as const
+    // Made out to the board, it fits both grants. Made out to the audience, the one that names it.
+    expect(can(token)).toEqual({ 'ci/': ['post'], 'ops/': ['read'] })
+    expect(can({ ...token, audiences: ['api://board'] })).toEqual({ 'ci/': ['post'] })
+    expect(can({ ...token, audiences: ['api://another', 'api://board'] })).toEqual({ 'ci/': ['post'] })
+    expect(can({ ...token, audiences: ['api://another'] })).toBeNull()
+    // The same audience under another issuer's grant is not this issuer's.
+    expect(can({ kind: 'oidc', issuer: 'https://gitlab.com', claims: { sub }, audiences: ['api://board'] })).toBeNull()
+    // Every token of the subject at once: what any of them may do, whatever one was made out to.
+    expect(can({ ...token, audiences: ['api://another'], every: true })).toEqual({ 'ci/': ['post'], 'ops/': ['read'] })
+  })
+
   it('lets an app capped by its scope, or narrowed where everyone reads, let no one in', () => {
     const app = { caller: { kind: 'app', clientId: 'cl_ship' }, teamApp: true } as const
     const manages: DecidingGrant = { principals: [{ kind: 'app', clientId: 'cl_ship' }], can: { '*': 'all' } }
