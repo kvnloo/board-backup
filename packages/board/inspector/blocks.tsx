@@ -255,7 +255,8 @@ function StringRow({ label, description, contentMediaType, value, ancestors }: R
     )
   }
 
-  // Unbroken long token: middle-truncated with short fixed tail; quiet hover-revealed chevron in gutter.
+  // Unbroken long token: middle-truncated with short fixed tail; inline ↗/↙ toggle on the token itself
+  // so the left chevron gutter stays strictly for structural containers (objects, arrays, JSON strings).
   if (token) {
     const parts = !open ? tokenParts(value) : null
     const tokenContent = parts && (
@@ -268,18 +269,6 @@ function StringRow({ label, description, contentMediaType, value, ancestors }: R
       <TreeRow
         className={open ? 'jv-token-open' : 'jv-token-row'}
         overflow={open ? undefined : 'true'}
-        gutter={
-          <button
-            type="button"
-            className={open ? 'jv-gut-btn jv-token-reveal' : 'jv-gut-btn jv-gut-quiet jv-token-reveal'}
-            aria-expanded={open}
-            aria-label={open ? 'Collapse string' : 'Show full string'}
-            title={open ? 'Collapse string' : 'Show full string'}
-            onClick={() => setOpen(!open)}
-          >
-            {open ? <ChevronDown size={12} strokeWidth={1.75} /> : <ChevronRight size={12} strokeWidth={1.75} />}
-          </button>
-        }
         action={<CopyValue value={value} />}
         extra={
           open && (
@@ -290,12 +279,33 @@ function StringRow({ label, description, contentMediaType, value, ancestors }: R
         }
       >
         {key}
-        {!open && (
+        {!open ? (
           <span ref={tokenSlotRef} className="jv-fit jv-token" title={value}>
             {url ? (
               <a href={value} target="_blank" rel="noreferrer" className="jv-token-link">{tokenContent}</a>
             ) : tokenContent}
+            <button
+              type="button"
+              className="jv-token-reveal"
+              aria-expanded={false}
+              aria-label="Show full string"
+              title="Show full string"
+              onClick={() => setOpen(true)}
+            >
+              ↗
+            </button>
           </span>
+        ) : (
+          <button
+            type="button"
+            className="jv-token-collapse"
+            aria-expanded={true}
+            aria-label="Collapse string"
+            title="Collapse string"
+            onClick={() => setOpen(false)}
+          >
+            collapse
+          </button>
         )}
       </TreeRow>
     )
