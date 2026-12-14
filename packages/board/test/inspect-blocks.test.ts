@@ -2,7 +2,7 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import { BlockCard } from '../inspector/blocks.tsx'
-import { escapedString, formatString, inlineParts, isCollapsibleToken, jsonCopyText, readableStringParts, shortToken, structuredString, tokenParts } from '../inspector/json-value.ts'
+import { escapedString, formatString, inlineParts, isCollapsibleToken, jsonCopyText, looksLikeMarkdown, readableStringParts, shortToken, structuredString, tokenParts } from '../inspector/json-value.ts'
 
 function card(data: Record<string, unknown>, collapsedByDefault = false) {
   const block = { schema: 'example.run', version: 1, data }
@@ -85,6 +85,42 @@ describe('strings in a block', () => {
     expect(html).toMatch(/aria-pressed="false">escaped</)
     expect(html).toContain('>CR<')
     expect(html).toContain('aria-label="Copy string"')
+  })
+
+  it('offers opt-in markdown mode for multi-line markdown strings and defaults to markdown when schema sets contentMediaType', () => {
+    const md = 'Review notes:\n- **bold** item with `code`'
+    expect(looksLikeMarkdown(md)).toBe(true)
+    expect(looksLikeMarkdown('single line **bold**')).toBe(false)
+    expect(looksLikeMarkdown('plain\nmultiline\nlog')).toBe(false)
+
+    // Without schema hint: offers `text | markdown | escaped`, defaulting to `text`
+    const optIn = card({ notes: md })
+    expect(optIn).toMatch(/aria-pressed="true">text</)
+    expect(optIn).toMatch(/aria-pressed="false">markdown</)
+    expect(optIn).toMatch(/aria-pressed="false">escaped</)
+
+    // With schema contentMediaType: "text/markdown": defaults to rendered markdown
+    const schema = {
+      id: 'example.run@1',
+      name: 'example.run',
+      version: 1,
+      description: '',
+      schema: {
+        type: 'object',
+        properties: { notes: { type: 'string', contentMediaType: 'text/markdown' } },
+      },
+    }
+    const hinted = renderToStaticMarkup(
+      createElement(BlockCard, {
+        block: { schema: 'example.run', version: 1, data: { notes: md } },
+        collapsedByDefault: false,
+        registry: true,
+        schema: schema as never,
+      }),
+    )
+    expect(hinted).toMatch(/aria-pressed="true">markdown</)
+    expect(hinted).toContain('<strong>bold</strong>')
+    expect(hinted).toContain('<code>code</code>')
   })
 })
 

@@ -1,11 +1,16 @@
 import { Braces, Check, ChevronDown, ChevronRight, Copy } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import Markdown from 'react-markdown'
+import remarkBreaks from 'remark-breaks'
+import remarkGfm from 'remark-gfm'
 import type { BlockView, SchemaView } from '@vercel/board'
 import * as board from './board.ts'
-import { collectionPreview, collectionSummary, escapedString, formatString, hasEscapes, isCollapsibleToken, jsonCopyText, readableStringParts, structuredString, tokenParts } from './json-value.ts'
+import { collectionPreview, collectionSummary, escapedString, formatString, hasEscapes, isCollapsibleToken, jsonCopyText, looksLikeMarkdown, readableStringParts, structuredString, tokenParts } from './json-value.ts'
 import { Link } from './nav.tsx'
 import { blockFieldMeta } from './store.ts'
 import { nativeMenu } from './ui.tsx'
+
+const MD_PLUGINS = [remarkGfm, remarkBreaks]
 
 /**
  * Page-shared ResizeObserver for intrinsic-width fitting across all open blocks.
@@ -194,15 +199,25 @@ function TreeRow({
   )
 }
 
-type Row = { label: string; description?: string; ancestors: readonly object[] }
-type Mode = 'json' | 'text' | 'escaped'
+type Row = { label: string; description?: string; contentMediaType?: string; ancestors: readonly object[] }
+type Mode = 'json' | 'markdown' | 'text' | 'escaped'
 
-function StringRow({ label, description, value, ancestors }: Row & { value: string }) {
+function StringRow({ label, description, contentMediaType, value, ancestors }: Row & { value: string }) {
   const parsed = useMemo(() => structuredString(value), [value])
   const parsedPreview = useMemo(() => (parsed ? collectionPreview(parsed) : null), [parsed])
   const [open, setOpen] = useState(false)
   const [choice, setChoice] = useState<Mode | undefined>()
-  const modes: Mode[] = parsed ? ['json', 'text', 'escaped'] : hasEscapes(value) ? ['text', 'escaped'] : []
+  const schemaMarkdown = contentMediaType === 'text/markdown'
+  const markdownCandidate = !parsed && (schemaMarkdown || looksLikeMarkdown(value))
+  const modes: Mode[] = parsed
+    ? ['json', 'text', 'escaped']
+    : schemaMarkdown
+      ? ['markdown', 'text', 'escaped']
+      : markdownCandidate
+        ? ['text', 'markdown', 'escaped']
+        : hasEscapes(value)
+          ? ['text', 'escaped']
+          : []
   const mode = choice && modes.includes(choice) ? choice : modes[0] ?? 'text'
   const key = <span className="jv-key" title={description || label}>{label}:</span>
   const url = /^https?:\/\/\S+$/.test(value)
@@ -210,45 +225,33 @@ function StringRow({ label, description, value, ancestors }: Row & { value: stri
   const tokenSlotRef = useFitSlot('token', token && !open, value)
 
   // JSON-in-string: behaves as a disclosure row (closed by default with quoted preview,
-  // inline `json | text | escaped` modes when opened).
+  // inline `json | text | escaped` modes when opened) with a single disclosure tab stop.
   if (parsed) {
     return (
-      <TreeRow
-        gutter={
-          <button
-            type="button"
-            className="jv-gut-btn"
-            aria-expanded={open}
-            aria-label={open ? `Collapse ${label}` : `Expand ${label}`}
-            onClick={() => setOpen(!open)}
-          >
+      <div className="jv-row">
+        <button type="button" className={open ? 'jv-toggle jv-toggle-head' : 'jv-toggle'} aria-expanded={open} onClick={() => setOpen(!open)}>
+          <span className="jv-gut">
             {open ? <ChevronDown size={12} strokeWidth={1.75} /> : <ChevronRight size={12} strokeWidth={1.75} />}
-          </button>
-        }
-        action={<CopyValue value={value} />}
-        extra={
-          open && (
-            mode === 'json'
-              ? <Children value={parsed} ancestors={ancestors} />
-              : <div className="jv-wide"><StringText value={value} escaped={mode === 'escaped'} /></div>
-          )
-        }
-      >
-        <button type="button" className="jv-key-btn" aria-expanded={open} onClick={() => setOpen(!open)}>
-          {key}
+          </span>
+          <span className="jv-main">
+            {key}
+            {!open && <span className="jv-one jv-string">&quot;{parsedPreview}&quot;</span>}
+          </span>
         </button>
-        {open ? (
-          <span className="jv-modes" role="group" aria-label="String display">
+        {open && (
+          <span className="jv-modes jv-modes-inline" role="group" aria-label="String display">
             {modes.map((name) => (
               <button type="button" key={name} aria-pressed={mode === name} onClick={() => setChoice(name)}>{name}</button>
             ))}
           </span>
-        ) : (
-          <button type="button" className="jv-val-btn jv-one jv-string" onClick={() => setOpen(true)}>
-            &quot;{parsedPreview}&quot;
-          </button>
         )}
-      </TreeRow>
+        <CopyValue value={value} />
+        {open && (
+          mode === 'json'
+            ? <Children value={parsed} ancestors={ancestors} />
+            : <div className="jv-wide"><StringText value={value} escaped={mode === 'escaped'} /></div>
+        )}
+      </div>
     )
   }
 
@@ -314,11 +317,15 @@ function StringRow({ label, description, value, ancestors }: Row & { value: stri
     )
   }
 
-  // Long or escaped/control-character string
+  // Long, Markdown, or escaped/control-character string
   return (
     <TreeRow
       action={<CopyValue value={value} />}
-      extra={<div className="jv-wide"><StringText value={value} escaped={mode === 'escaped'} /></div>}
+      extra={
+        <div className="jv-wide">
+          {mode === 'markdown' ? <MarkdownString value={value} /> : <StringText value={value} escaped={mode === 'escaped'} />}
+        </div>
+      }
     >
       {key}
       {modes.length > 0 && (
@@ -329,6 +336,24 @@ function StringRow({ label, description, value, ancestors }: Row & { value: stri
         </span>
       )}
     </TreeRow>
+  )
+}
+
+function MarkdownString({ value }: { value: string }) {
+  const [expanded, setExpanded] = useState(false)
+  const clamp = value.length > 480 || value.split(/\r?\n/, 9).length > 8
+  const display = clamp && !expanded ? value.slice(0, 400).split(/\r?\n/, 7).join('\n') + '\n…' : value
+  return (
+    <>
+      <div className="jv-md text">
+        <Markdown remarkPlugins={MD_PLUGINS} skipHtml>{display}</Markdown>
+      </div>
+      {clamp && (
+        <button type="button" className="jv-more faint" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+          {expanded ? 'Show less' : `Show all (${value.length} chars)`}
+        </button>
+      )}
+    </>
   )
 }
 
@@ -407,7 +432,16 @@ function Children({ value, ancestors, fields }: { value: object; ancestors: read
     const name = field?.name ?? keys?.[i] ?? String(i)
     const label = Array.isArray(value) ? `[${i}]` : name
     const child = (value as Record<string, unknown>)[name]
-    rows.push(<PropertyRow key={name} label={label} description={field?.description} value={child} ancestors={path} />)
+    rows.push(
+      <PropertyRow
+        key={name}
+        label={label}
+        description={field?.description}
+        contentMediaType={field?.contentMediaType}
+        value={child}
+        ancestors={path}
+      />,
+    )
   }
   return (
     <div className={fields ? 'jv jv-root' : 'jv jv-kids'} {...nativeMenu}>

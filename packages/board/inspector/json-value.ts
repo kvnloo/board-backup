@@ -38,6 +38,12 @@ const LITERAL_RE = /^(?:true|false|null|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d
 /** Format a bare string, quoting it only when it would read as another JSON literal or empty. */
 export const formatString = (value: string): string => (!value || LITERAL_RE.test(value) ? JSON.stringify(value) : value)
 
+/** True when a multi-line string contains common Markdown constructs (opt-in `markdown` tab). */
+export function looksLikeMarkdown(value: string): boolean {
+  if (value.length < 12 || value.length > 100_000 || !/\r?\n/.test(value)) return false
+  return /(?:^|\n)(?:#{1,6} |\s*[-*+] |\s*\d+\. |```|> )|\*\*[^*\n]+\*\*|`[^`\n]+`|\[[^\]\n]+\]\(https?:\/\/[^)\s]+\)/.test(value)
+}
+
 const sigDigits = (s: string) => s.split(/[eE]/, 1)[0]!.replace(/[-.]/g, '').replace(/^0+|0+$/g, '')
 
 function hasLossyNumber(text: string): boolean {
