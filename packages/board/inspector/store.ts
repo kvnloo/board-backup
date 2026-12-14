@@ -901,8 +901,11 @@ export function bodyParts(text: string, blocks: BlockView[]): BodyPart[] {
 export const schemaOf = (state: Pick<State, 'schemas'>, name: string, version: number): SchemaView | undefined =>
   state.schemas?.find((schema) => schema.name === name && schema.version === version)
 
-/** A block's field names and descriptions, in schema order then extras, without reading values. */
-export function blockFieldMeta(block: BlockView, schema: SchemaView | undefined): { name: string; description?: string }[] {
+/** A block's field names, descriptions, and media-type hints in schema order then extras, without reading values. */
+export function blockFieldMeta(
+  block: BlockView,
+  schema: SchemaView | undefined,
+): { name: string; description?: string; contentMediaType?: string }[] {
   const defined = schema?.schema.properties
   // A property's definition may be `true` or `false`, which says nothing of it.
   const properties = (isRecord(defined) ? defined : {}) as Record<string, unknown>
@@ -910,7 +913,12 @@ export function blockFieldMeta(block: BlockView, schema: SchemaView | undefined)
   return names.map((name) => {
     const property = properties[name]
     const description = isRecord(property) ? property.description : undefined
-    return { name, ...(typeof description === 'string' ? { description } : {}) }
+    const contentMediaType = isRecord(property) ? property.contentMediaType : undefined
+    return {
+      name,
+      ...(typeof description === 'string' ? { description } : {}),
+      ...(typeof contentMediaType === 'string' ? { contentMediaType } : {}),
+    }
   })
 }
 
