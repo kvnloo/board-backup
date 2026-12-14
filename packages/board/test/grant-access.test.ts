@@ -158,6 +158,25 @@ describe('grantAccess', () => {
     expect(can({ ...token, audiences: ['api://another'], every: true })).toEqual({ 'ci/': ['post'], 'ops/': ['read'] })
   })
 
+  it("adds up an actor's tokens made out to an audience apart from those made out to the board: a grant that takes a channel from the board's takes it from no other's", () => {
+    const issuer = 'https://login.microsoftonline.com/tenant/v2.0'
+    const token = { kind: 'oidc', issuer, claims: { sub: 'agent' } } as const
+    // The subject's tokens made out to the audience read ops/. Those made out to the board read ci/, and are kept out of ops/secret.
+    const forAudience: DecidingGrant = { principals: [{ ...token, audience: 'api://board' }], can: { 'ops/': ['read'] } }
+    const forBoard: DecidingGrant = { principals: [token], can: { 'ci/': ['read'], 'ops/secret': [] } }
+    const grants = [forAudience, forBoard]
+    const reads = (caller: GrantFacts['caller']) => ['ops/secret', 'ops/open', 'ci/open'].filter((channel) => grantAccess({ caller, grants })?.caller.readable(channel))
+    expect(reads(token)).toEqual(['ops/open', 'ci/open'])
+    expect(reads({ ...token, audiences: ['api://board'] })).toEqual(['ops/secret', 'ops/open'])
+    // Whichever token stands for all of them: ops/secret is read, as the ones made out to the audience read it.
+    expect(reads({ ...token, every: true })).toEqual(['ops/secret', 'ops/open', 'ci/open'])
+    expect(reads({ ...token, audiences: ['api://board'], every: true })).toEqual(['ops/secret', 'ops/open', 'ci/open'])
+    // An audience its grant names for another subject adds nothing, and one no grant names lets none in.
+    const others: DecidingGrant = { principals: [{ kind: 'oidc', issuer, claims: { sub: 'deploy' }, audience: 'api://deploys' }], can: { 'deploys/': ['read'] } }
+    expect(grantAccess({ caller: { ...token, every: true }, grants: [...grants, others] })?.caller.readable('deploys/www')).toBe(false)
+    expect(grantAccess({ caller: { ...token, audiences: ['api://another'], every: true }, grants: [others] })).toBeNull()
+  })
+
   it('lets an app capped by its scope, or narrowed where everyone reads, let no one in', () => {
     const app = { caller: { kind: 'app', clientId: 'cl_ship' }, teamApp: true } as const
     const manages: DecidingGrant = { principals: [{ kind: 'app', clientId: 'cl_ship' }], can: { '*': 'all' } }
