@@ -4412,13 +4412,13 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
       const byHandle = handles ? new Set(handles.map((handle) => handle.toLowerCase())) : null
       const byBare = bare ? new Set(bare.map((name) => name.toLowerCase())) : null
       const wanted = only ? [...new Set(only)] : null
-      /** Every page of what the API answers for the handles of `asked`, a hundred of each a request as it takes them. */
+      /** Every page of what the API answers for the handles of `asked`, a hundred of each a request as it takes them, and a hundred actors a page. */
       const having = async (asked: { handle?: readonly string[]; bare?: readonly string[] }): Promise<ApiActorView[]> => {
         const [named, names] = [asked.handle ?? [], asked.bare ?? []]
         const reads: Promise<ApiActorView[]>[] = []
         for (let at = 0; at < Math.max(named.length, names.length); at += ACTORS_BY_ID_MAX) {
           const [handle, bare] = [named.slice(at, at + ACTORS_BY_ID_MAX), names.slice(at, at + ACTORS_BY_ID_MAX)]
-          reads.push(all<ApiActorView>(who, path, 'actors', { ...(handle.length > 0 ? { handle } : {}), ...(bare.length > 0 ? { bare } : {}) }, signal))
+          reads.push(all<ApiActorView>(who, path, 'actors', { ...(handle.length > 0 ? { handle } : {}), ...(bare.length > 0 ? { bare } : {}), limit: String(LISTED_AT_ONCE) }, signal))
         }
         return (await Promise.all(reads)).flat()
       }
@@ -4483,7 +4483,7 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
       if (reached.length > 0) {
         const [one] = reached
         // Whoever's own handle starts with the prefix is beside them, and rare: a handle with that many parts.
-        const beside = await all<ApiActorView>(who, path, 'actors', { prefix: start }, signal)
+        const beside = await all<ApiActorView>(who, path, 'actors', { prefix: start, limit: String(LISTED_AT_ONCE) }, signal)
         if (one && reached.length === 1 && beside.length === 0) {
           // Under one actor, as nearly always: a page is the API's own, and `next` its cursor.
           const found: ApiActorView[] = []

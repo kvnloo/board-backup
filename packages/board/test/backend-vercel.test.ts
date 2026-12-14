@@ -6219,11 +6219,11 @@ describe('naming the authors on a page', () => {
     const posted = await julian.post('dev', { text: '@ada see @acme/web/claude and @vercel/board/sync-slack' })
     expect(posted.text).toBe('@[vercel:user:u_ada] see @acme/web/claude and @vercel/board/sync-slack')
     // Each handle in full, whoever a longer one could be a profile under, and who the one with no `/` could mean.
-    expect(byHandle).toEqual(['handle=ada&handle=acme/web/claude&handle=vercel/board/sync-slack&handle=acme/web&handle=vercel/board&bare=ada'])
+    expect(byHandle).toEqual(['handle=ada&handle=acme/web/claude&handle=vercel/board/sync-slack&handle=acme/web&handle=vercel/board&bare=ada&limit=100'])
     byHandle.length = 0
     const hinted = await julian.post('dev', { text: 'is @claude around?' })
     expect(hinted.text).toBe('is @claude around?')
-    expect(byHandle).toEqual(['handle=claude&bare=claude'])
+    expect(byHandle).toEqual(['handle=claude&bare=claude&limit=100'])
   })
 
   it('names who a bare handle could mean: whoever has it after their owner’s', async () => {
@@ -6277,6 +6277,11 @@ describe('naming the authors on a page', () => {
     const some = await julian.actors({ prefix: 'julian/p', limit: 110 })
     expect([some.actors.length, typeof some.next]).toEqual([110, 'string'])
     expect((await julian.actors({ prefix: 'julian/p', limit: 110, after: some.next! })).actors.map((actor) => actor.handle)).toEqual(names.slice(110).map((name) => `julian/${name}`))
+    // The ones handles name come a hundred a page too: sixty of them are one request.
+    sent.length = 0
+    const sixty = names.slice(0, 60).map((name) => `julian/${name}`)
+    expect((await julian.actors({ handle: sixty })).actors.map((actor) => actor.handle)).toEqual(sixty)
+    expect(sent).toHaveLength(1)
   })
 
   it('names by handle whoever has it, asked of the API by that handle', async () => {
@@ -6284,7 +6289,7 @@ describe('naming the authors on a page', () => {
     const page = await julian.actors({ handle: ['ADA', 'nobody'] })
     expect(page.actors.map((actor) => [actor.id, actor.handle])).toEqual([['vercel:user:u_ada', 'ada']])
     expect(page.next).toBeNull()
-    expect(byHandle).toEqual(['handle=ada&handle=nobody'])
+    expect(byHandle).toEqual(['handle=ada&handle=nobody&limit=100'])
   })
 
   /** A board where each of `profiles` wrote, as Julian's unless it names a principal, and what each request for actors Julian's reads then make asks. */
@@ -6332,7 +6337,7 @@ describe('naming the authors on a page', () => {
       'under=vercel:user:u_jb+claude&prefix=b&limit=100',
       `under=oidc:example.com:${long}+ci&limit=100`,
     ])
-    expect(sent.slice(0, 3)).toEqual(['handle=julian/claude', 'prefix=julian/claude/', 'under=vercel:user:u_jb+claude&limit=3'])
+    expect(sent.slice(0, 3)).toEqual(['handle=julian/claude&limit=100', 'prefix=julian/claude/&limit=100', 'under=vercel:user:u_jb+claude&limit=3'])
     expect(sent.filter((query) => query === '')).toEqual([])
     // A page's next reads on the list it ended, and no other.
     const refused = { status: 400, code: 'invalid_cursor', message: expect.stringContaining("isn't where a page of actors ended") }
@@ -6348,8 +6353,8 @@ describe('naming the authors on a page', () => {
     expect([shown(all), all.next]).toEqual([names.map((name) => `julian/${name}`), null])
     // The API answers 100 at most: the rest is its next page.
     expect(sent.map((query) => query.replace(/&cursor=.*/, '&cursor='))).toEqual([
-      'handle=julian/claude',
-      'prefix=julian/claude/',
+      'handle=julian/claude&limit=100',
+      'prefix=julian/claude/&limit=100',
       'under=vercel:user:u_jb+claude&limit=100',
       'under=vercel:user:u_jb+claude&limit=50&cursor=',
     ])
@@ -6375,7 +6380,7 @@ describe('naming the authors on a page', () => {
     sent.splice(2)
     // Those handles and the ones that lead them, and one request for the IDs they would have under whoever has those.
     expect(sent).toEqual([
-      'handle=julian/claude/w-7/m1&handle=julian/claude&handle=julian/claude/nobody&handle=julian/claude/w-7/m&handle=julian/claude/&handle=julian/claude/w-7/m_&handle=julian/claude/w-7',
+      'handle=julian/claude/w-7/m1&handle=julian/claude&handle=julian/claude/nobody&handle=julian/claude/w-7/m&handle=julian/claude/&handle=julian/claude/w-7/m_&handle=julian/claude/w-7&limit=100',
       'id=vercel:user:u_jb+claude/w-7/m1&id=vercel:user:u_jb+claude/nobody&id=vercel:user:u_jb+claude/w-7/m',
     ])
   })
