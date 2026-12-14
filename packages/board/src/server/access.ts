@@ -601,7 +601,7 @@ const folders = (path: string): ChannelPattern[] => {
  *   folder keeps its own.
  * - **Nothing is written twice.** Lines that already decide at the new path, the same grants
  *   giving the same, are left as they are: a channel renamed back, or one that goes where its
- *   folder's lock was copied.
+ *   folder's lock was copied. A rename to the path the channel has changes no grant.
  *
  * Only one pattern's lines fit at `to/`. So where a farther folder is named too, the nearer
  * pattern has to decide for everyone, as a lock does (a grant on `everyone`); otherwise each
@@ -616,6 +616,8 @@ const folders = (path: string): ChannelPattern[] => {
  * API run the same rule.
  */
 export function renamedGrants({ grants, from, to, under: channels, max = 64 }: GrantsRename): GrantsRenamed | { refused: GrantsRenameRefusal } {
+  // The path it has already: its lines are where they decide it, and none goes.
+  if (from === to) return { first: [], then: [], patterns: [] }
   const naming = (pattern: ChannelPattern) => grants.filter((grant) => Object.hasOwn(grant.can, pattern))
   const ids = (named: readonly { readonly id: string }[]) => named.map(({ id }) => id)
   /** Whether the grants naming `pattern` are the ones naming `other`, each giving the same at both. */
