@@ -58,6 +58,13 @@ describe('renamedGrants', () => {
     expect(renamed([g1], 'notes', 'plans/notes')).toEqual({ first: [], then: [], patterns: [] })
   })
 
+  it('changes no grant for a rename to the path the channel has', () => {
+    // Shut by a line for the channel alone, in a grant that names another path too.
+    const shut: Stored = { id: 'g6', principals: [{ kind: 'everyone' }], can: { security: [], 'dev/': ['read'] } }
+    expect(renamed([g1, shut], 'security', 'security')).toEqual({ first: [], then: [], patterns: [] })
+    expect(renamed([g1, mine, lock], 'security', 'security', { from: true, to: true })).toEqual({ first: [], then: [], patterns: [] })
+  })
+
   it("copies the lines of a folder the channel leaves onto it, and leaves the folder's", () => {
     const result = renamed([g1, mine, lock], 'security/incidents', 'incidents')
     expect(result.first).toEqual(result.then)
@@ -126,6 +133,7 @@ describe('renamedGrants', () => {
     ['a', 'a/b'],
     ['a/b', 'a'],
     ['c', 'a/b'],
+    ['a/b', 'a/b'],
   ]
   const CHANNELS = ['a', 'a/b', 'a/b/c', 'a/c', 'b', 'b/a', 'c', 'c/d', 'a/b/d']
   const PRINCIPALS: Stored['principals'][number][] = [{ kind: 'user', userId: 'ada' }, { kind: 'github', repository: 'acme/web' }, { kind: 'all-users' }, { kind: 'everyone' }]
