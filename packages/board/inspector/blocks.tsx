@@ -342,9 +342,9 @@ function StringRow({ label, description, contentMediaType, value, ancestors }: R
 function MarkdownString({ value }: { value: string }) {
   const [expanded, setExpanded] = useState(false)
   const clamp = value.length > 480 || value.split(/\r?\n/, 9).length > 8
-  const display = clamp && !expanded ? value.slice(0, 400).split(/\r?\n/, 7).join('\n') + '\n…' : value
+  const display = clamp && !expanded ? value.slice(0, 400).split(/\r?\n/, 7).join('\n').trimEnd() + '…' : value
   return (
-    <>
+    <div className="jv-md-box">
       <div className="jv-md text">
         <Markdown remarkPlugins={MD_PLUGINS} skipHtml>{display}</Markdown>
       </div>
@@ -353,7 +353,7 @@ function MarkdownString({ value }: { value: string }) {
           {expanded ? 'Show less' : `Show all (${value.length} chars)`}
         </button>
       )}
-    </>
+    </div>
   )
 }
 
