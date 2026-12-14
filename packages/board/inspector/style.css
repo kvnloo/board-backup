@@ -748,7 +748,7 @@ button.file:hover { background: var(--shade-hover); color: var(--bright); }
 .mirror-command code { flex: 1; min-width: 0; white-space: normal; overflow-wrap: anywhere; font-family: var(--mono); font-size: 12px; line-height: 1.5; }
 
 /* --- opt-in projected thread sections --- */
-.thread-facts { grid-template-columns: minmax(44px, max-content) minmax(0, 1fr); }
+.thread-facts.projected { grid-template-columns: minmax(44px, max-content) minmax(0, 1fr); }
 .structured-section { margin-top: 2px; }
 .structured-section-head {
   width: 100%;

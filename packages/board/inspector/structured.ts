@@ -90,11 +90,61 @@ export function runThreadProjectors(
     if (!result) continue
     if (!hasUniqueSectionIds(result)) continue
     const rendered = projectedMessageIds(result)
-    if (!isExactReplyPermutation(input.replies, rendered)) continue
+    const canonical = new Map(input.replies.map((r) => [r.id, r]))
+    if (!isExactReplyPermutation(canonical, rendered)) continue
     if (newFrom !== null && !preservesUnreadBoundary(input.replies, rendered, newFrom)) continue
-    return result
+    return hydrateProjection(result, canonical)
   }
   return null
+}
+
+/**
+ * Re-hydrate a frozen projection against live `replies` while an inline edit is active:
+ * - Every already-placed message ID resolves to its latest canonical `MessageView`
+ *   (so live edits and reactions on other messages stay fresh without moving the editor).
+ * - Any newly arrived replies not yet in the frozen layout are returned in `trailing`
+ *   so they render immediately after the sections instead of being hidden until edit ends.
+ */
+export function syncFrozenProjection(
+  frozen: ThreadViewModel,
+  replies: readonly MessageView[],
+): { projection: ThreadViewModel; trailing: MessageView[] } {
+  const canonical = new Map(replies.map((r) => [r.id, r]))
+  const placed = new Set<string>()
+  const pick = (list: readonly MessageView[]): MessageView[] => {
+    const next: MessageView[] = []
+    for (const m of list) {
+      const live = canonical.get(m.id)
+      if (!live) continue
+      placed.add(live.id)
+      next.push(live)
+    }
+    return next
+  }
+  const projection: ThreadViewModel = {
+    ...frozen,
+    ungrouped: pick(frozen.ungrouped),
+    sections: frozen.sections.map((section) => ({
+      ...section,
+      visible: pick(section.visible),
+      notes: pick(section.notes),
+    })),
+  }
+  const trailing = replies.filter((r) => !placed.has(r.id))
+  return { projection, trailing }
+}
+
+function hydrateProjection(vm: ThreadViewModel, canonical: ReadonlyMap<string, MessageView>): ThreadViewModel {
+  const resolve = (list: readonly MessageView[]): MessageView[] => list.map((m) => canonical.get(m.id)!)
+  return {
+    ...vm,
+    ungrouped: resolve(vm.ungrouped),
+    sections: vm.sections.map((section) => ({
+      ...section,
+      visible: resolve(section.visible),
+      notes: resolve(section.notes),
+    })),
+  }
 }
 
 function hasUniqueSectionIds(vm: ThreadViewModel): boolean {
@@ -117,9 +167,8 @@ function projectedMessageIds(vm: ThreadViewModel): string[] {
 }
 
 /** Require an exact 1:1 permutation of `input.replies` (no drops, no duplicates, no fabricated IDs). */
-function isExactReplyPermutation(replies: readonly MessageView[], rendered: readonly string[]): boolean {
-  if (rendered.length !== replies.length) return false
-  const canonical = new Set(replies.map((r) => r.id))
+function isExactReplyPermutation(canonical: ReadonlyMap<string, MessageView>, rendered: readonly string[]): boolean {
+  if (rendered.length !== canonical.size) return false
   const seen = new Set<string>()
   for (const id of rendered) {
     if (!canonical.has(id) || seen.has(id)) return false

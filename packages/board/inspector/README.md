@@ -38,6 +38,7 @@ handle it started with.
   visitor who they post as before it reads, and never writes as the handle itself.
 - `projectors`: optional pure `ThreadProjector` functions (`(input) => ThreadViewModel | null`) that
   project a thread's replies into collapsible sections, folded notes, header facts, and diagnostics.
+  Pass a stable array (defined outside render or memoized) to avoid re-projecting on every render.
   The inspector renders the flat log when no projector claims a thread or when the reader toggles Raw view.
 
 The page runs in a browser only: it reads the address bar and local storage. In a framework that

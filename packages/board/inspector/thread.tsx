@@ -9,7 +9,7 @@ import { FollowToggle } from './inbox.tsx'
 import { Divider, Messages, Pendings, type RowOptions } from './message.tsx'
 import { here, navigate, type Where } from './nav.tsx'
 import { arriving, isTask, lastOwn, lookedAt, mentionables, namesOf, newFromFor, profilesOf, thread as threadOf, threadItem, threadSchedules, typingLine, type State, type Viewer } from './store.ts'
-import { NO_PROJECTORS, resolveSectionDisclosure, runThreadProjectors, unreadReplyIds, type ThreadProjector } from './structured.ts'
+import { NO_PROJECTORS, resolveSectionDisclosure, runThreadProjectors, syncFrozenProjection, unreadReplyIds, type ThreadProjector } from './structured.ts'
 import { actorFor, TaskCard, taskIds } from './task.tsx'
 import { Ask, Header, nativeMenu, type KnownLabels } from './ui.tsx'
 import { cadence, firstLine, until } from './words.ts'
@@ -83,7 +83,13 @@ export function ThreadPane(props: {
     () => (t ? runThreadProjectors({ root: t.root, replies: t.replies, schemas: state.schemas }, projectors, newFrom) : null),
     [t, state.schemas, projectors, newFrom],
   )
-  const projection = editingId !== null && stableProjection.current !== null ? stableProjection.current : computedProjection
+  const { projection, trailingReplies } = useMemo(() => {
+    if (editingId !== null && stableProjection.current !== null && t) {
+      const synced = syncFrozenProjection(stableProjection.current, t.replies)
+      return { projection: synced.projection, trailingReplies: synced.trailing }
+    }
+    return { projection: computedProjection, trailingReplies: [] as typeof t extends undefined ? never : NonNullable<typeof t>['replies'] }
+  }, [editingId, computedProjection, t])
   useEffect(() => {
     if (editingId === null) stableProjection.current = computedProjection
   }, [editingId, computedProjection])
@@ -170,7 +176,7 @@ export function ThreadPane(props: {
       </Header>
       {t && isTask(t.root) && <TaskCard root={t.root} state={state} viewer={viewer} />}
       {(synced.length > 0 || scheduled.length > 0 || projectedFacts.length > 0 || projectedDiagnostics.length > 0) && (
-        <dl className="facts thread-facts" {...nativeMenu}>
+        <dl className={`facts thread-facts${projectedFacts.length > 0 || projectedDiagnostics.length > 0 ? ' projected' : ''}`} {...nativeMenu}>
           {projectedFacts.map((fact, i) => (
             <div key={`${fact.label}-${i}`} className="fact">
               <dt>{fact.label}</dt>
@@ -341,6 +347,15 @@ export function ThreadPane(props: {
                         </section>
                       )
                     })}
+                    {trailingReplies.length > 0 && (
+                      <Messages
+                        messages={trailingReplies}
+                        now={props.now}
+                        options={options}
+                        after={lastDisplayed}
+                        newFrom={newFrom === t.replies[0]?.id ? null : newFrom}
+                      />
+                    )}
                   </>
                 )
               })()
