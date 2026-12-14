@@ -618,7 +618,7 @@ button.file:hover { background: var(--shade-hover); color: var(--bright); }
 .block-schema-link { font-size: 11px; flex-shrink: 0; }
 .block-schema-link:hover { color: var(--bright); text-decoration: underline; }
 .block-preview { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
-.jv-tree { display: grid; gap: 3px; margin: 2px 0 4px 16px; padding: 2px 0 4px; cursor: text; line-height: 1.5; }
+.jv-tree { display: grid; gap: 3px; margin: 2px 0 4px 17px; padding: 2px 0 4px; cursor: text; line-height: 1.5; }
 .jv-row { overflow-wrap: anywhere; }
 .jv-fit { flex: 1 1 0; min-width: 0; overflow: hidden; }
 .jv-token-row { min-width: 0; }
@@ -627,11 +627,12 @@ button.file:hover { background: var(--shade-hover); color: var(--bright); }
 .jv-token-link { display: inline-flex; min-width: 0; max-width: 100%; }
 .jv-token-prefix { overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; min-width: 0; }
 .jv-token-suffix { flex: 0 1 auto; max-width: 45%; overflow: hidden; white-space: pre; }
-.jv-token-reveal { display: inline-flex; align-items: center; align-self: center; flex: 0 0 auto; color: var(--muted); padding: 0 2px 0 0; }
+.jv-token-reveal { display: inline-flex; align-items: center; align-self: center; flex: 0 0 12px; width: 12px; margin-left: -16px; color: var(--muted); padding: 0; }
 .jv-token-reveal:hover { color: var(--bright); }
 .jv-token-row[data-overflow='false'] .jv-token-reveal { display: none; }
 .jv-row-block { display: grid; gap: 2px; margin: 2px 0; }
 .jv-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; min-width: 0; }
+.jv-row-block > .jv-head > .jv-token-reveal { margin-left: -18px; }
 .jv-key { color: var(--muted); flex: 0 1 auto; min-width: 0; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .jv-row > .jv-key { max-width: none; }
 .jv-string { color: var(--dim); }
@@ -646,10 +647,10 @@ button.file:hover { background: var(--shade-hover); color: var(--bright); }
 .jv-cand[data-selected] { visibility: visible; pointer-events: auto; }
 .jv-toggle { display: flex; flex: 1 1 0; align-items: center; gap: 4px; text-align: left; min-width: 0; }
 .jv-toggle:hover .jv-key, .jv-toggle:hover .jv-preview { color: var(--bright); }
-.jv-toggle svg { flex-shrink: 0; color: var(--muted); }
+.jv-toggle svg { flex-shrink: 0; margin-left: -16px; color: var(--muted); }
 .jv-preview { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
-.jv-children { margin-left: 14px; display: grid; gap: 3px; min-width: 0; }
-.jv-children .jv-children .jv-children { margin-left: 8px; }
+.jv-children { margin-left: 16px; display: grid; gap: 3px; min-width: 0; }
+.jv-children .jv-children .jv-children { margin-left: 16px; }
 .jv-text { color: var(--dim); white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.55; }
 .jv-control { display: inline-block; padding: 0 3px; margin: 0 1px; background: var(--shade); color: var(--muted); font-size: 10px; }
 .jv-badge { padding: 0 4px; background: var(--shade); color: var(--muted); font-size: 10px; flex-shrink: 0; }

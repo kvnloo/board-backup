@@ -56,10 +56,9 @@ function flushFit() {
       if (!row || !prefix || !suffix) continue
       // Measure natural width from the rendered prefix (scrollWidth) + suffix (scrollWidth) without a duplicate hidden text node.
       const natural = prefix.scrollWidth + suffix.scrollWidth
-      // Keep hysteresis-free width: when the chevron is currently shown, add its reserved width back.
       const reveal = row.querySelector<HTMLElement>('.jv-token-reveal')
-      const chevronSpace = row.dataset.overflow === 'true' && reveal ? reveal.getBoundingClientRect().width + 4 : 0
-      const overflow = natural > available + chevronSpace + 0.5 ? 'true' : 'false'
+      // The chevron sits outdented in the tree gutter (negative margin-left), so it never consumes horizontal slot width.
+      const overflow = natural > available + 0.5 ? 'true' : 'false'
       if (row.dataset.overflow !== overflow) {
         writes.push(() => {
           if (overflow === 'false' && reveal && document.activeElement === reveal) {
@@ -198,7 +197,7 @@ function StringRow({ label, description, value, ancestors }: Row & { value: stri
             title={expanded ? 'Collapse string' : 'Show full string'}
             onClick={() => setExpanded(!expanded)}
           >
-            {expanded ? <ChevronDown size={11} strokeWidth={1.75} /> : <ChevronRight size={11} strokeWidth={1.75} />}
+            {expanded ? <ChevronDown size={12} strokeWidth={1.75} /> : <ChevronRight size={12} strokeWidth={1.75} />}
           </button>
           {key}
           {!expanded && (
@@ -284,7 +283,7 @@ function CollectionRow({ label, description, value, ancestors }: Row & { value: 
     <div className="jv-collection">
       <div className="jv-head">
         <button type="button" className="jv-toggle" aria-expanded={open} onClick={() => setOpen(!open)}>
-          {open ? <ChevronDown size={11} strokeWidth={1.75} /> : <ChevronRight size={11} strokeWidth={1.75} />}
+          {open ? <ChevronDown size={12} strokeWidth={1.75} /> : <ChevronRight size={12} strokeWidth={1.75} />}
           <span className="jv-key" title={description || label}>{label}:</span>
           {!open && summary && (
             hasMultiple ? (
