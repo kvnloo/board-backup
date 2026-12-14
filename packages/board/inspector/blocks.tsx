@@ -1,18 +1,16 @@
-import { Braces, ChevronDown, ChevronRight, Copy } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Braces, Check, ChevronDown, ChevronRight, Copy } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { BlockView, SchemaView } from '@vercel/board'
 import * as board from './board.ts'
-import { collectionPreview, collectionSummary, escapedString, hasEscapes, isCollapsibleToken, jsonCopyText, readableStringParts, structuredString, tokenParts } from './json-value.ts'
+import { collectionPreview, collectionSummary, escapedString, formatString, hasEscapes, isCollapsibleToken, jsonCopyText, readableStringParts, structuredString, tokenParts } from './json-value.ts'
 import { Link } from './nav.tsx'
 import { blockFieldMeta } from './store.ts'
 import { nativeMenu } from './ui.tsx'
 
 /**
  * Page-shared ResizeObserver for intrinsic-width fitting across all open blocks.
- *
- * Each registered slot is a flex-1 CSS box whose actual width CSS already computed
- * (no magic pixel subtractions). One rAF batches every dirty slot's DOM reads
- * before any DOM writes across the whole page, avoiding cross-block layout thrash.
+ * Each registered slot is a flex-1 CSS box whose width CSS already computed; one rAF
+ * batches all dirty reads before any writes across the whole page.
  */
 type FitKind = 'collection' | 'token'
 const fitKinds = new Map<HTMLElement, FitKind>()
@@ -54,13 +52,11 @@ function flushFit() {
       const prefix = slot.querySelector<HTMLElement>('.jv-token-prefix')
       const suffix = slot.querySelector<HTMLElement>('.jv-token-suffix')
       if (!row || !prefix || !suffix) continue
-      // Measure natural width from the rendered prefix (scrollWidth) + suffix (scrollWidth) without a duplicate hidden text node.
       const natural = prefix.scrollWidth + suffix.scrollWidth
-      const reveal = row.querySelector<HTMLElement>('.jv-token-reveal')
-      // The chevron sits outdented in the tree gutter (negative margin-left), so it never consumes horizontal slot width.
       const overflow = natural > available + 0.5 ? 'true' : 'false'
       if (row.dataset.overflow !== overflow) {
         writes.push(() => {
+          const reveal = row.querySelector<HTMLElement>('.jv-token-reveal')
           if (overflow === 'false' && reveal && document.activeElement === reveal) {
             row.querySelector<HTMLElement>('.jv-copy')?.focus()
           }
@@ -76,8 +72,7 @@ function flushFit() {
 
 function scheduleFit(slot: HTMLElement) {
   dirtySlots.add(slot)
-  if (fitFrame !== 0) return
-  if (typeof requestAnimationFrame === 'undefined') return
+  if (fitFrame !== 0 || typeof requestAnimationFrame === 'undefined') return
   fitFrame = requestAnimationFrame(flushFit)
 }
 
@@ -86,9 +81,7 @@ function getFitObserver(): ResizeObserver | null {
   if (!fitObserver) {
     fitObserver = new ResizeObserver((entries) => {
       for (const entry of entries) {
-        if (fitKinds.has(entry.target as HTMLElement)) {
-          scheduleFit(entry.target as HTMLElement)
-        }
+        if (fitKinds.has(entry.target as HTMLElement)) scheduleFit(entry.target as HTMLElement)
       }
     })
   }
@@ -122,13 +115,13 @@ function useFitSlot(kind: FitKind, active: boolean) {
   )
 }
 
-function CopyValue({ value }: { value: string | object }) {
-  const label = typeof value === 'string' ? 'Copy string' : 'Copy JSON'
-  const [feedback, setFeedback] = useState('')
+function CopyValue({ value, className = 'jv-act jv-copy' }: { value: string | object; className?: string }) {
+  const baseLabel = typeof value === 'string' ? 'Copy string' : 'Copy JSON'
+  const [state, setState] = useState<'idle' | 'copied' | 'failed'>('idle')
   const request = useRef(0)
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   useEffect(() => {
-    setFeedback('')
+    setState('idle')
     return () => {
       request.current++
       clearTimeout(timer.current)
@@ -139,25 +132,58 @@ function CopyValue({ value }: { value: string | object }) {
     const id = ++request.current
     clearTimeout(timer.current)
     const text = typeof value === 'string' ? value : jsonCopyText(value)
-    let result = 'Copy unavailable'
+    let next: 'copied' | 'failed' = 'failed'
     if (text !== null) {
       try {
         await navigator.clipboard.writeText(text)
-        result = 'Copied'
+        next = 'copied'
       } catch {
         // Clipboard access can be denied even when the API is present.
       }
     }
     if (request.current !== id) return
-    setFeedback(result)
-    timer.current = setTimeout(() => setFeedback(''), 2000)
+    setState(next)
+    timer.current = setTimeout(() => setState('idle'), 1500)
   }
 
+  const label = state === 'copied' ? 'Copied' : state === 'failed' ? 'Copy unavailable' : baseLabel
   return (
-    <button type="button" className="jv-copy" onClick={copy} title={label} aria-label={label}>
-      <Copy size={12} strokeWidth={1.75} />
-      <span role="status">{feedback}</span>
+    <button
+      type="button"
+      className={className}
+      data-copied={state === 'copied' ? 'true' : undefined}
+      onClick={copy}
+      title={label}
+      aria-label={label}
+    >
+      {state === 'copied' ? <Check size={12} strokeWidth={1.75} /> : <Copy size={12} strokeWidth={1.75} />}
     </button>
+  )
+}
+
+/** Shared 3-track subgrid row: [gut] 16px [main] 1fr [act] 20px. */
+function TreeRow({
+  gutter,
+  children,
+  action,
+  extra,
+  className = '',
+  overflow,
+}: {
+  gutter?: ReactNode
+  children: ReactNode
+  action?: ReactNode
+  extra?: ReactNode
+  className?: string
+  overflow?: 'true' | 'false'
+}) {
+  return (
+    <div className={className ? `jv-row ${className}` : 'jv-row'} data-overflow={overflow}>
+      <span className="jv-gut">{gutter}</span>
+      <div className="jv-main">{children}</div>
+      {action}
+      {extra}
+    </div>
   )
 }
 
@@ -166,17 +192,62 @@ type Mode = 'json' | 'text' | 'escaped'
 
 function StringRow({ label, description, value, ancestors }: Row & { value: string }) {
   const parsed = useMemo(() => structuredString(value), [value])
+  const [open, setOpen] = useState(false)
   const [choice, setChoice] = useState<Mode | undefined>()
-  const [expanded, setExpanded] = useState(false)
   const modes: Mode[] = parsed ? ['json', 'text', 'escaped'] : hasEscapes(value) ? ['text', 'escaped'] : []
   const mode = choice && modes.includes(choice) ? choice : modes[0] ?? 'text'
-  const key = <span className="jv-key" title={description || label}>{label}: </span>
+  const key = <span className="jv-key" title={description || label}>{label}:</span>
   const url = /^https?:\/\/\S+$/.test(value)
   const token = !modes.length && isCollapsibleToken(value)
-  const tokenSlotRef = useFitSlot('token', token && !expanded)
+  const tokenSlotRef = useFitSlot('token', token && !open)
 
+  // JSON-in-string: behaves as a disclosure row (closed by default with quoted preview,
+  // inline `json | text | escaped` modes when opened).
+  if (parsed) {
+    const preview = useMemo(() => collectionPreview(parsed), [parsed])
+    return (
+      <TreeRow
+        gutter={
+          <button
+            type="button"
+            className="jv-gut-btn"
+            aria-expanded={open}
+            aria-label={open ? `Collapse ${label}` : `Expand ${label}`}
+            onClick={() => setOpen(!open)}
+          >
+            {open ? <ChevronDown size={12} strokeWidth={1.75} /> : <ChevronRight size={12} strokeWidth={1.75} />}
+          </button>
+        }
+        action={<CopyValue value={value} />}
+        extra={
+          open && (
+            mode === 'json'
+              ? <Children value={parsed} ancestors={ancestors} />
+              : <div className="jv-wide"><StringText value={value} escaped={mode === 'escaped'} /></div>
+          )
+        }
+      >
+        <button type="button" className="jv-key-btn" aria-expanded={open} onClick={() => setOpen(!open)}>
+          {key}
+        </button>
+        {open ? (
+          <span className="jv-modes" role="group" aria-label="String display">
+            {modes.map((name) => (
+              <button type="button" key={name} aria-pressed={mode === name} onClick={() => setChoice(name)}>{name}</button>
+            ))}
+          </span>
+        ) : (
+          <button type="button" className="jv-val-btn jv-one jv-string" onClick={() => setOpen(true)}>
+            &ldquo;{preview}&rdquo;
+          </button>
+        )}
+      </TreeRow>
+    )
+  }
+
+  // Unbroken long token: middle-truncated with short fixed tail; quiet hover-revealed chevron in gutter.
   if (token) {
-    const parts = !expanded ? tokenParts(value) : null
+    const parts = !open ? tokenParts(value) : null
     const tokenContent = parts && (
       <>
         <span className="jv-token-prefix">{parts.prefix}</span>
@@ -184,70 +255,73 @@ function StringRow({ label, description, value, ancestors }: Row & { value: stri
       </>
     )
     return (
-      <div
-        className={expanded ? 'jv-row-block' : 'jv-row jv-token-row'}
-        data-overflow={expanded ? undefined : 'true'}
-      >
-        <div className={expanded ? 'jv-head' : 'jv-token-head'}>
+      <TreeRow
+        className={open ? 'jv-token-open' : 'jv-token-row'}
+        overflow={open ? undefined : 'true'}
+        gutter={
           <button
             type="button"
-            className="jv-token-reveal"
-            aria-expanded={expanded}
-            aria-label={expanded ? 'Collapse string' : 'Show full string'}
-            title={expanded ? 'Collapse string' : 'Show full string'}
-            onClick={() => setExpanded(!expanded)}
+            className={open ? 'jv-gut-btn jv-token-reveal' : 'jv-gut-btn jv-gut-quiet jv-token-reveal'}
+            aria-expanded={open}
+            aria-label={open ? 'Collapse string' : 'Show full string'}
+            title={open ? 'Collapse string' : 'Show full string'}
+            onClick={() => setOpen(!open)}
           >
-            {expanded ? <ChevronDown size={12} strokeWidth={1.75} /> : <ChevronRight size={12} strokeWidth={1.75} />}
+            {open ? <ChevronDown size={12} strokeWidth={1.75} /> : <ChevronRight size={12} strokeWidth={1.75} />}
           </button>
-          {key}
-          {!expanded && (
-            <span ref={tokenSlotRef} className="jv-fit jv-token" title={value}>
-              {url ? (
-                <a href={value} target="_blank" rel="noreferrer" className="jv-token-link">{tokenContent}</a>
-              ) : tokenContent}
-            </span>
-          )}
-          <CopyValue value={value} />
-        </div>
-        {expanded && (
-          <div className="jv-text">
-            {url ? <a href={value} target="_blank" rel="noreferrer">{value}</a> : value}
-          </div>
-        )}
-      </div>
-    )
-  }
-
-  if (!modes.length && value.length <= 80) {
-    return (
-      <div className="jv-row">
+        }
+        action={<CopyValue value={value} />}
+        extra={
+          open && (
+            <div className="jv-wide jv-text">
+              {url ? <a href={value} target="_blank" rel="noreferrer">{value}</a> : value}
+            </div>
+          )
+        }
+      >
         {key}
-        {url ? (
-          <a href={value} target="_blank" rel="noreferrer">{value}</a>
-        ) : (
-          <span className="jv-string">{value || '""'}</span>
-        )}
-        <CopyValue value={value} />
-      </div>
-    )
-  }
-
-  return (
-    <div className="jv-row-block">
-      <div className="jv-head">
-        {key}
-        {parsed && <span className="jv-badge">JSON string</span>}
-        {modes.length > 0 && (
-          <span className="jv-modes" role="group" aria-label="String display">
-            {modes.map((name) => (
-              <button type="button" key={name} aria-pressed={mode === name} onClick={() => setChoice(name)}>{name}</button>
-            ))}
+        {!open && (
+          <span ref={tokenSlotRef} className="jv-fit jv-token" title={value}>
+            {url ? (
+              <a href={value} target="_blank" rel="noreferrer" className="jv-token-link">{tokenContent}</a>
+            ) : tokenContent}
           </span>
         )}
-        <CopyValue value={value} />
-      </div>
-      {mode === 'json' && parsed ? <Children value={parsed} ancestors={ancestors} /> : <StringText value={value} escaped={mode === 'escaped'} />}
-    </div>
+      </TreeRow>
+    )
+  }
+
+  // Short plain string
+  if (!modes.length && value.length <= 80) {
+    return (
+      <TreeRow action={<CopyValue value={value} />}>
+        <span className="jv-inline-row">
+          {key}{' '}
+          {url ? (
+            <a href={value} target="_blank" rel="noreferrer">{value}</a>
+          ) : (
+            <span className="jv-string">{formatString(value)}</span>
+          )}
+        </span>
+      </TreeRow>
+    )
+  }
+
+  // Long or escaped/control-character string
+  return (
+    <TreeRow
+      action={<CopyValue value={value} />}
+      extra={<div className="jv-wide"><StringText value={value} escaped={mode === 'escaped'} /></div>}
+    >
+      {key}
+      {modes.length > 0 && (
+        <span className="jv-modes" role="group" aria-label="String display">
+          {modes.map((name) => (
+            <button type="button" key={name} aria-pressed={mode === name} onClick={() => setChoice(name)}>{name}</button>
+          ))}
+        </span>
+      )}
+    </TreeRow>
   )
 }
 
@@ -280,10 +354,12 @@ function CollectionRow({ label, description, value, ancestors }: Row & { value: 
   const slotRef = useFitSlot('collection', !open && hasMultiple)
 
   return (
-    <div className="jv-collection">
-      <div className="jv-head">
-        <button type="button" className="jv-toggle" aria-expanded={open} onClick={() => setOpen(!open)}>
+    <div className="jv-row">
+      <button type="button" className="jv-toggle" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <span className="jv-gut">
           {open ? <ChevronDown size={12} strokeWidth={1.75} /> : <ChevronRight size={12} strokeWidth={1.75} />}
+        </span>
+        <span className="jv-main">
           <span className="jv-key" title={description || label}>{label}:</span>
           {!open && summary && (
             hasMultiple ? (
@@ -294,7 +370,7 @@ function CollectionRow({ label, description, value, ancestors }: Row & { value: 
                   </span>
                 )}
                 {summary.keys && (
-                  <span className="jv-cand jv-preview faint" data-selected="">{summary.keys}</span>
+                  <span className="jv-cand jv-preview" data-selected="">{summary.keys}</span>
                 )}
                 <span className="jv-cand jv-preview faint" data-selected={summary.keys ? undefined : ''}>{summary.count}</span>
               </span>
@@ -302,9 +378,9 @@ function CollectionRow({ label, description, value, ancestors }: Row & { value: 
               <span className="jv-preview faint">{summary.count}</span>
             )
           )}
-        </button>
-        <CopyValue value={value} />
-      </div>
+        </span>
+      </button>
+      <CopyValue value={value} />
       {open && <Children value={value} ancestors={ancestors} />}
     </div>
   )
@@ -327,10 +403,15 @@ function Children({ value, ancestors, fields }: { value: object; ancestors: read
     rows.push(<PropertyRow key={name} label={label} description={field?.description} value={child} ancestors={path} />)
   }
   return (
-    <div className={fields ? 'jv-tree' : 'jv-children'} {...nativeMenu}>
-      {count ? rows : <span className="faint">{fields ? 'No fields' : Array.isArray(value) ? '[]' : '{}'}</span>}
+    <div className={fields ? 'jv jv-root' : 'jv jv-kids'} {...nativeMenu}>
+      {count ? rows : <div className="jv-row"><span className="jv-gut" /><span className="jv-main faint">{fields ? 'No fields' : Array.isArray(value) ? '[]' : '{}'}</span></div>}
       {count > limit && (
-        <button type="button" className="jv-more faint" onClick={() => setLimit(limit + PAGE_SIZE)}>Show more ({count - limit} left)</button>
+        <div className="jv-row">
+          <span className="jv-gut" />
+          <div className="jv-main">
+            <button type="button" className="jv-more faint" onClick={() => setLimit(limit + PAGE_SIZE)}>Show more ({count - limit} left)</button>
+          </div>
+        </div>
       )}
     </div>
   )
@@ -348,10 +429,12 @@ function PropertyRow({ value, ...row }: Row & { value: unknown }) {
   else text = String(value)
   const kind = typeof value === 'boolean' || typeof value === 'number' ? typeof value : 'null'
   return (
-    <div className="jv-row">
-      <span className="jv-key" title={description || label}>{label}: </span>
-      <span className={`jv-${kind}`}>{text}</span>
-    </div>
+    <TreeRow>
+      <span className="jv-inline-row">
+        <span className="jv-key" title={description || label}>{label}:</span>{' '}
+        <span className={`jv-${kind}`}>{text}</span>
+      </span>
+    </TreeRow>
   )
 }
 
@@ -378,46 +461,75 @@ export function BlockCard({
     if (registry && !schema) void board.findSchema(id)
   }, [registry, schema === undefined, id])
 
+  // Priority-fitted footnote candidates: keys preview -> count -> empty (schema name never truncates for preview).
+  const footnote = useMemo(() => {
+    if (open) return null
+    const keys = Object.keys(block.data)
+    const preview = collectionPreview(block.data)
+    const count = keys.length === 0 ? '{}' : keys.length === 1 ? '{ 1 field }' : `{ ${keys.length} fields }`
+    return { keys: preview !== count ? preview : null, count }
+  }, [open, block.data])
+  const footnoteRef = useFitSlot('collection', !open && Boolean(footnote))
+  const unknown = registry && !schema
+
   return (
-    <div className={open ? 'block' : 'block-closed'}>
-      <div className="block-head">
-        <button
-          type="button"
-          className="block-disclosure"
-          aria-expanded={open}
-          onClick={() => setOpen(!open)}
-          title={open ? 'Collapse block' : 'Expand block'}
-        >
-          {open ? <ChevronDown size={12} strokeWidth={1.75} /> : <ChevronRight size={12} strokeWidth={1.75} />}
-          <span className="block-schema">{block.schema}</span>
-          {!open && <span className="block-preview faint">{collectionPreview(block.data)}</span>}
-        </button>
+    <div className={open ? 'block' : 'block block-closed'} data-open={open ? '' : undefined}>
+      <div className="jv">
+        <div className="jv-row">
+          <button
+            type="button"
+            className="jv-toggle block-head-toggle"
+            aria-expanded={open}
+            onClick={() => setOpen(!open)}
+            title={open ? 'Collapse block' : 'Expand block'}
+          >
+            <span className="jv-gut">
+              {open ? <ChevronDown size={12} strokeWidth={1.75} /> : <ChevronRight size={12} strokeWidth={1.75} />}
+            </span>
+            <span className="jv-main block-title">
+              <span className="block-schema" title={id}>
+                {block.schema}
+                <span className="block-ver">@{block.version}</span>
+              </span>
+              {!open && footnote && (
+                <span ref={footnoteRef} className="jv-fit jv-fit-cands block-sum">
+                  {footnote.keys && <span className="jv-cand jv-preview" data-selected="">{footnote.keys}</span>}
+                  <span className="jv-cand jv-preview faint" data-selected={footnote.keys ? undefined : ''}>{footnote.count}</span>
+                  <span className="jv-cand" aria-hidden="true" />
+                </span>
+              )}
+            </span>
+          </button>
+          {open && (
+            <div className="block-tools">
+              {unknown ? (
+                <span className="block-schema-link faint">unknown schema</span>
+              ) : (
+                <Link to={`/settings/schemas/${encodeURIComponent(id)}`} className="block-schema-link faint" title={schema?.description ?? id}>
+                  schema
+                </Link>
+              )}
+              <button
+                type="button"
+                className={`block-tool${raw ? ' on' : ''}`}
+                title={raw ? 'Structured view' : 'Raw JSON'}
+                aria-pressed={raw}
+                onClick={() => setRaw(!raw)}
+              >
+                <Braces size={12} strokeWidth={1.75} />
+              </button>
+              <CopyValue value={block.data} className="block-tool jv-copy" />
+            </div>
+          )}
+        </div>
         {open && (
-          <>
-            <Link to={`/settings/schemas/${encodeURIComponent(id)}`} className="block-schema-link faint" title={schema?.description ?? id}>
-              schema
-            </Link>
-            <span className="spacer" />
-            <CopyValue value={block.data} />
-            <button
-              type="button"
-              className={`tool${raw ? ' on' : ''}`}
-              title={raw ? 'Structured view' : 'Raw JSON'}
-              aria-pressed={raw}
-              onClick={() => setRaw(!raw)}
-            >
-              <Braces size={12} strokeWidth={1.75} />
-            </button>
-          </>
+          raw ? (
+            <pre className="block-raw" {...nativeMenu}>{jsonCopyText(block.data) ?? 'JSON view unavailable'}</pre>
+          ) : (
+            <Children value={block.data} ancestors={[]} fields={blockFieldMeta(block, schema)} />
+          )
         )}
       </div>
-      {open && (
-        raw ? (
-          <pre className="json">{jsonCopyText(block.data) ?? 'JSON view unavailable'}</pre>
-        ) : (
-          <Children value={block.data} ancestors={[]} fields={blockFieldMeta(block, schema)} />
-        )
-      )}
     </div>
   )
 }

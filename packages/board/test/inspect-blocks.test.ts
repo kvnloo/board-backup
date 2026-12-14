@@ -2,7 +2,7 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import { BlockCard } from '../inspector/blocks.tsx'
-import { escapedString, inlineParts, isCollapsibleToken, jsonCopyText, readableStringParts, shortToken, structuredString, tokenParts } from '../inspector/json-value.ts'
+import { escapedString, formatString, inlineParts, isCollapsibleToken, jsonCopyText, readableStringParts, shortToken, structuredString, tokenParts } from '../inspector/json-value.ts'
 
 function card(data: Record<string, unknown>, collapsedByDefault = false) {
   const block = { schema: 'example.run', version: 1, data }
@@ -45,7 +45,7 @@ describe('strings in a block', () => {
     expect(isCollapsibleToken('a sentence with spaces that is longer than 32 chars')).toBe(false)
     const parts = tokenParts(path)
     expect(parts.prefix + parts.suffix).toBe(path)
-    expect(parts.suffix.length).toBeLessThanOrEqual(20)
+    expect(parts.suffix.length).toBeLessThanOrEqual(10)
     expect(parts.suffix).toContain('blocks.tsx')
 
     // Never bisect surrogate pairs / emoji on token split
@@ -69,12 +69,18 @@ describe('strings in a block', () => {
     expect(shortToken('202612131114')).toEqual({ shown: '202612131114', shortened: false })
   })
 
-  it('opens JSON strings as data, with the original and escaped forms available alongside', () => {
-    const html = card({ payload: '{"result":"passed"}', log: 'loading\rready' })
-    expect(html).toContain('JSON string')
-    expect(html).toMatch(/aria-pressed="true">json</)
-    expect(html).toContain('result:')
-    expect(html).toContain('passed')
+  it('quotes literal-looking strings and treats JSON strings as closed disclosures by default', () => {
+    expect(formatString('ok')).toBe('ok')
+    expect(formatString('true')).toBe('"true"')
+    expect(formatString('0')).toBe('"0"')
+    expect(formatString('null')).toBe('"null"')
+    expect(formatString('')).toBe('""')
+
+    const html = card({ payload: '{"result":"passed"}', log: 'loading\rready', flag: 'true' })
+    expect(html).toContain('payload:')
+    expect(html).toContain('aria-expanded="false"')
+    expect(html).toContain('{ result }')
+    expect(html).toContain('&quot;true&quot;')
     expect(html).toMatch(/aria-pressed="true">text</)
     expect(html).toMatch(/aria-pressed="false">escaped</)
     expect(html).toContain('>CR<')

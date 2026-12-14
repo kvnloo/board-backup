@@ -22,16 +22,21 @@ export function shortToken(value: string): { shown: string; shortened: boolean }
 /** True for unbroken non-whitespace, non-control tokens suited to middle truncation. */
 export const isCollapsibleToken = (value: string): boolean => value.length > 32 && !/\s/u.test(value) && !CTRL_RE.test(value)
 
-/** Split a token on Unicode code-point boundaries into an elidable prefix and preserved suffix (O(1) tail slice). */
+/** Split a token on Unicode code-point boundaries into an elidable prefix and short fixed tail (<=10 code points). */
 export function tokenParts(value: string): { prefix: string; suffix: string } {
-  let slice = value.length > 60 ? value.slice(-41) : value
+  let slice = value.length > 30 ? value.slice(-21) : value
   // Drop a leading lone low surrogate if the fixed tail slice landed inside a surrogate pair.
   if (slice !== value && slice.charCodeAt(0) >= 0xdc00 && slice.charCodeAt(0) <= 0xdfff) slice = slice.slice(1)
   const chars = Array.from(slice)
-  const n = value.length > 60 ? 20 : Math.min(20, Math.floor(chars.length / 3))
+  const n = value.length > 30 ? 10 : Math.min(10, Math.floor(chars.length / 3))
   const suffix = chars.slice(-n).join('')
   return { prefix: value.slice(0, value.length - suffix.length), suffix }
 }
+
+const LITERAL_RE = /^(?:true|false|null|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?)$/
+
+/** Format a bare string, quoting it only when it would read as another JSON literal or empty. */
+export const formatString = (value: string): string => (!value || LITERAL_RE.test(value) ? JSON.stringify(value) : value)
 
 const sigDigits = (s: string) => s.split(/[eE]/, 1)[0]!.replace(/[-.]/g, '').replace(/^0+|0+$/g, '')
 
