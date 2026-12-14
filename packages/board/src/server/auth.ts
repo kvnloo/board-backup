@@ -450,14 +450,15 @@ export const grantIssuers = (grants: readonly Pick<StoredGrant, 'principals'>[])
  * issuer's tokens alone.
  */
 export function grantAudiences(grants: readonly Pick<StoredGrant, 'principals'>[]): Map<string, string[]> {
-  const named = new Map<string, string[]>()
+  const named = new Map<string, Set<string>>()
   for (const grant of grants)
     for (const principal of grant.principals) {
       if (principal.kind !== 'oidc' || principal.audience === undefined) continue
-      const audiences = named.get(principal.issuer) ?? []
-      if (!audiences.includes(principal.audience)) named.set(principal.issuer, [...audiences, principal.audience])
+      const audiences = named.get(principal.issuer)
+      if (audiences) audiences.add(principal.audience)
+      else named.set(principal.issuer, new Set([principal.audience]))
     }
-  return named
+  return new Map([...named].map(([issuer, audiences]) => [issuer, [...audiences]]))
 }
 
 /** What decided part of a principal's access: a grant the board keeps. */
@@ -514,7 +515,8 @@ export function createAuthority(options: {
     // An issuer a grant names is trusted: its token just isn't one the grant lets in.
     if (facts.issuer === 'oidc' && !grantIssuers(grants).includes(facts.iss)) throw unauthorized(`untrusted issuer: ${facts.iss}`)
     // So is an audience one names: a token verified for one that none names any longer is no token for this board.
-    if (facts.issuer === 'oidc' && facts.audiences && !facts.audiences.some((audience) => grantAudiences(grants).get(facts.iss)?.includes(audience)))
+    const named = facts.issuer === 'oidc' && facts.audiences ? new Set(grantAudiences(grants).get(facts.iss)) : null
+    if (named && !facts.audiences?.some((audience) => named.has(audience)))
       throw unauthorized(`token from ${facts.iss} is made out to neither this board nor an audience its grants name`)
     if (facts.issuer === 'oidc') throw forbidden(`this token can't use this board: no grant lets in its claims${facts.audiences ? ' and audience' : ''}`)
     if (facts.issuer === 'github') {
