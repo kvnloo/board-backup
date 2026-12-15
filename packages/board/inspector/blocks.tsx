@@ -11,6 +11,11 @@ import { blockFieldMeta } from './store.ts'
 import { nativeMenu } from './ui.tsx'
 
 const MD_PLUGINS = [remarkGfm, remarkBreaks]
+const MD_COMPONENTS = {
+  a: ({ href, children }: { href?: string; children?: ReactNode }) => (
+    <a href={href} target="_blank" rel="noreferrer">{children}</a>
+  ),
+}
 
 /**
  * Page-shared ResizeObserver for intrinsic-width fitting across all open blocks.
@@ -225,7 +230,7 @@ function StringRow({ label, description, value, ancestors }: Row & { value: stri
   if (parsed) {
     return (
       <div className="jv-row">
-        <button type="button" className={open ? 'jv-toggle jv-toggle-head' : 'jv-toggle'} aria-expanded={open} onClick={() => setOpen(!open)}>
+        <button type="button" className="jv-toggle" aria-expanded={open} onClick={() => setOpen(!open)}>
           <span className="jv-gut">
             {open ? <ChevronDown size={12} strokeWidth={1.75} /> : <ChevronRight size={12} strokeWidth={1.75} />}
           </span>
@@ -338,7 +343,7 @@ function MarkdownString({ value }: { value: string }) {
   return (
     <>
       <div className="jv-md text">
-        <Markdown remarkPlugins={MD_PLUGINS} skipHtml>{display}</Markdown>
+        <Markdown remarkPlugins={MD_PLUGINS} components={MD_COMPONENTS} skipHtml>{display}</Markdown>
       </div>
       {clamp && (
         <button type="button" className="jv-more faint" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>

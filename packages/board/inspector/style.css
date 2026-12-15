@@ -606,13 +606,9 @@ button.file:hover { background: var(--shade-hover); color: var(--bright); }
 }
 .jv-row { display: grid; grid-template-columns: subgrid; grid-column: gut / end; min-height: var(--jv-line); }
 .jv-row > *, .jv-toggle > * { min-width: 0; }
-.jv-toggle { display: grid; grid-template-columns: subgrid; grid-column: gut / act; text-align: left; }
+.jv-toggle { display: grid; grid-template-columns: subgrid; grid-column: gut / act; grid-row: 1; text-align: left; }
 .jv-toggle:hover .jv-key, .jv-toggle:hover .jv-preview, .jv-toggle:hover .block-schema { color: var(--bright); }
 .jv-gut { grid-column: gut; display: grid; align-items: center; justify-items: start; height: var(--jv-line); color: var(--muted); }
-.jv-gut-btn { display: grid; align-items: center; justify-items: start; width: var(--jv-gut); height: var(--jv-line); color: var(--muted); }
-.jv-gut-btn:hover { color: var(--bright); }
-.jv-gut-quiet { opacity: 0; }
-.jv-row:hover > .jv-gut > .jv-gut-quiet, .jv-row:focus-within > .jv-gut > .jv-gut-quiet { opacity: 1; }
 .jv-token-row[data-overflow='false'] .jv-token-reveal { display: none; }
 .jv-main { grid-column: main; display: flex; align-items: baseline; gap: 1ch; min-width: 0; }
 .jv-inline-row { min-width: 0; overflow-wrap: anywhere; }
@@ -622,7 +618,7 @@ button.file:hover { background: var(--shade-hover); color: var(--bright); }
 .jv-row:hover:not(:has(.jv-row:hover)) > .jv-act, .jv-row:focus-within:not(:has(.jv-row:focus-within)) > .jv-act, .jv-act[data-copied='true'] { opacity: 1; }
 .jv-act:hover, .block-tool:hover { color: var(--bright); }
 .jv-copy[data-copied='true'] { color: var(--bright); }
-@media (hover: none) { .jv-act, .jv-gut-quiet { opacity: 1; } }
+@media (hover: none) { .jv-act { opacity: 1; } }
 
 .block-head-toggle { grid-column: gut / end; }
 .block[data-open] > .jv > .jv-row { grid-template-columns: [gut] var(--jv-gut) [main] minmax(0, 1fr) [act] auto [end]; }
@@ -638,10 +634,6 @@ button.file:hover { background: var(--shade-hover); color: var(--bright); }
 .block-schema-link:hover { color: var(--bright); text-decoration: underline; }
 
 .jv-key { color: var(--muted); flex: 0 1 auto; min-width: 0; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.jv-key-btn { flex: 0 1 auto; min-width: 0; max-width: 45%; overflow: hidden; text-align: left; }
-.jv-key-btn > .jv-key { display: block; max-width: 100%; }
-.jv-key-btn:hover .jv-key { color: var(--bright); }
-.jv-val-btn { flex: 1 1 0; min-width: 0; text-align: left; }
 .jv-one { overflow: hidden; text-overflow: ellipsis; white-space: pre; }
 .jv-fit { flex: 1 1 0; min-width: 0; overflow: hidden; padding: 0 1px; }
 .jv-token { display: inline-flex; align-items: baseline; color: var(--dim); white-space: pre; }
