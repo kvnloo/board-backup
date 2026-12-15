@@ -645,10 +645,9 @@ button.file:hover { background: var(--shade-hover); color: var(--bright); }
 .jv-token-link:focus-visible { outline-offset: -2px; }
 .jv-token-prefix { overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; min-width: 0; }
 .jv-token-suffix { flex: none; white-space: pre; }
-.jv-token-reveal { flex: none; margin-left: 0.5ch; color: var(--muted); font-size: 11px; line-height: 1; }
+.jv-token-full { flex: 1 1 0; min-width: 0; color: var(--dim); overflow-wrap: anywhere; }
+.jv-token-reveal { flex: none; align-self: flex-start; display: inline-grid; place-items: center; width: 16px; height: var(--jv-line); color: var(--muted); font-size: 11px; }
 .jv-token-reveal:hover { color: var(--bright); }
-.jv-token-collapse { color: var(--muted); font-size: 11px; }
-.jv-token-collapse:hover { color: var(--bright); text-decoration: underline; }
 .jv-string { color: var(--dim); }
 .jv-number, .jv-boolean { color: var(--bright); }
 .jv-null, .jv-punct { color: var(--faint); }

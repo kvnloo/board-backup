@@ -255,8 +255,8 @@ function StringRow({ label, description, contentMediaType, value, ancestors }: R
     )
   }
 
-  // Unbroken long token: middle-truncated with short fixed tail; inline ↗/↙ toggle on the token itself
-  // so the left chevron gutter stays strictly for structural containers (objects, arrays, JSON strings).
+  // Unbroken long token: middle-truncated with short fixed tail; expands in place on the same line
+  // with a stationary ↗ / ↙ toggle at the right edge so pointer and keyboard focus never jump.
   if (token) {
     const parts = !open ? tokenParts(value) : null
     const tokenContent = parts && (
@@ -270,13 +270,6 @@ function StringRow({ label, description, contentMediaType, value, ancestors }: R
         className={open ? 'jv-token-open' : 'jv-token-row'}
         overflow={open ? undefined : 'true'}
         action={<CopyValue value={value} />}
-        extra={
-          open && (
-            <div className="jv-wide jv-text">
-              {url ? <a href={value} target="_blank" rel="noreferrer">{value}</a> : value}
-            </div>
-          )
-        }
       >
         {key}
         {!open ? (
@@ -284,29 +277,22 @@ function StringRow({ label, description, contentMediaType, value, ancestors }: R
             {url ? (
               <a href={value} target="_blank" rel="noreferrer" className="jv-token-link">{tokenContent}</a>
             ) : tokenContent}
-            <button
-              type="button"
-              className="jv-token-reveal"
-              aria-expanded={false}
-              aria-label="Show full string"
-              title="Show full string"
-              onClick={() => setOpen(true)}
-            >
-              ↗
-            </button>
           </span>
         ) : (
-          <button
-            type="button"
-            className="jv-token-collapse"
-            aria-expanded={true}
-            aria-label="Collapse string"
-            title="Collapse string"
-            onClick={() => setOpen(false)}
-          >
-            collapse
-          </button>
+          <span className="jv-token-full">
+            {url ? <a href={value} target="_blank" rel="noreferrer">{value}</a> : value}
+          </span>
         )}
+        <button
+          type="button"
+          className="jv-token-reveal"
+          aria-expanded={open}
+          aria-label={open ? 'Collapse string' : 'Show full string'}
+          title={open ? 'Collapse string' : 'Show full string'}
+          onClick={() => setOpen(!open)}
+        >
+          {open ? '↙' : '↗'}
+        </button>
       </TreeRow>
     )
   }
