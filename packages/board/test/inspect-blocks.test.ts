@@ -97,6 +97,7 @@ describe('strings in a block', () => {
     expect(optIn).toMatch(/aria-pressed="true">text</)
     expect(optIn).toMatch(/aria-pressed="false">markdown</)
     expect(optIn).toMatch(/aria-pressed="false">escaped</)
+    expect(optIn).toContain('jv-str-box')
   })
 
   it('recognizes inline Markdown across CRLF lines and skips empty delimiter runs', () => {
