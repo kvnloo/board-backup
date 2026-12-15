@@ -481,6 +481,27 @@ describe('grants', () => {
     expect(await posts('ci', { sub: 'agent' }, AUDIENCE)).toBe(401)
   })
 
+  it("matches a token by every audience its grants name, each once, so a grant that takes a channel from one of them holds", async () => {
+    const { person, as } = await setUp()
+    const made = (audience: string) => ({ kind: 'oidc', issuer: OIDC_ISS, claims: { sub: 'agent' }, audience })
+    const posts = async (channel: string, audience: string | string[]) =>
+      (await (await as(oidcToken({ sub: 'agent' }, OIDC_ISS, audience)))('POST', '/messages', { channel, text: 'run' })).status
+    await person('POST', '/grants', { principals: [made('api://board')], can: { 'ops/': ['post'] } })
+    await person('POST', '/grants', { principals: [made('api://audit')], can: { 'ops/secret': [] } })
+    expect(await posts('ops/secret', 'api://board')).toBe(201)
+    expect(await posts('ops/secret', ['api://board', 'api://audit'])).toBe(403)
+    // However many times it names the first, and however many it names that no grant does, the second still counts.
+    const others = Array.from({ length: 16 }, (_, index) => `api://other-${index}`)
+    expect(await posts('ops/secret', [...others.map(() => 'api://board'), 'api://audit'])).toBe(403)
+    expect(await posts('ops/secret', [...others, 'api://board', 'api://audit'])).toBe(403)
+    expect(await posts('ops/web', [...others, 'api://board'])).toBe(201)
+    // Made out to more audiences its grants name than a caller holds, it's refused, never cut short.
+    const many = Array.from({ length: 17 }, (_, index) => `api://team-${index}`)
+    await person('POST', '/grants', { principals: many.map(made), can: { 'ci/': ['post'] } })
+    expect(await posts('ci', many.slice(0, 16))).toBe(201)
+    expect(await posts('ci', many)).toBe(401)
+  })
+
   it("keeps an issuer's principal with an audience apart from the one without: each is removed and explained as itself", async () => {
     const { person } = await setUp()
     const named = { kind: 'oidc', issuer: OIDC_ISS, claims: { sub: 'agent' }, audience: 'api://board' }

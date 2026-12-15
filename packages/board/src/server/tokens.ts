@@ -24,17 +24,22 @@ const REGISTERED = new Set(['aud', 'exp', 'iat', 'nbf', 'jti'])
 
 /**
  * The claims rules can match on: plain values, bounded, as a schedule stores them. And for a token
- * made out to something other than `audience`, the board's URL, what it was made out to.
+ * made out to something other than `audience`, the board's URL, every one of `named`, the audiences
+ * its issuer's grants name, that it was made out to, once. A grant can take a channel from an
+ * audience's tokens, so none is left out: a token made out to more of them than a caller holds is
+ * refused.
  */
-function factsOf(issuer: TokenFacts['issuer'], iss: string, claims: Claims, audience: string): TokenFacts {
+function factsOf(issuer: TokenFacts['issuer'], iss: string, claims: Claims, audience: string, named: readonly string[] = []): TokenFacts {
   const kept: Record<string, string | number | boolean> = {}
   for (const [name, value] of Object.entries(claims)) {
     if (REGISTERED.has(name) || Object.keys(kept).length >= 64) continue
     if (typeof value === 'number' || typeof value === 'boolean' || (typeof value === 'string' && value.length <= 1000)) kept[name] = value
   }
-  const made = [claims.aud].flat().filter((one): one is string => typeof one === 'string')
+  const made = [claims.aud].flat()
   if (made.includes(audience)) return { issuer, iss, claims: kept }
-  return { issuer, iss, claims: kept, audiences: made.filter((one) => one.length <= 1000).slice(0, AUDIENCES_MAX) }
+  const audiences = [...new Set(made.filter((one): one is string => typeof one === 'string' && named.includes(one)))]
+  if (audiences.length > AUDIENCES_MAX) throw unauthorized(`token from ${iss} is made out to more than ${AUDIENCES_MAX} audiences its grants name`)
+  return { issuer, iss, claims: kept, audiences }
 }
 
 const AUDIENCES_MAX = 16
@@ -131,7 +136,7 @@ function createVerifier(options: {
       if ((error as { status?: number }).status === 401) throw error
       throw unauthorized(`invalid token: ${(error as Error).message}`)
     }
-    const facts = factsOf(isOidc ? 'oidc' : isGitHub ? 'github' : 'vercel', iss, claims, audience)
+    const facts = factsOf(isOidc ? 'oidc' : isGitHub ? 'github' : 'vercel', iss, claims, audience, isOidc ? named?.get(iss) : undefined)
     const expiresAt = claims.exp ? new Date(claims.exp * 1000) : null
 
     if (isOidc) {
