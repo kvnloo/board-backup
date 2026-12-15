@@ -646,7 +646,7 @@ button.file:hover { background: var(--shade-hover); color: var(--bright); }
 .jv-token-prefix { overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; min-width: 0; }
 .jv-token-suffix { flex: none; white-space: pre; }
 .jv-token-full { flex: 1 1 0; min-width: 0; color: var(--dim); overflow-wrap: anywhere; }
-.jv-token-reveal { flex: none; align-self: flex-start; display: inline-grid; place-items: center; width: 16px; height: var(--jv-line); color: var(--muted); font-size: 11px; }
+.jv-token-reveal { flex: none; align-self: flex-start; display: inline-grid; place-items: center; width: 16px; height: var(--jv-line); margin: 0 1ch 0 -0.5ch; color: var(--muted); font-size: 11px; }
 .jv-token-reveal:hover { color: var(--bright); }
 .jv-string { color: var(--dim); }
 .jv-number, .jv-boolean { color: var(--bright); }
