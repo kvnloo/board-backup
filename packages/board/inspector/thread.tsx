@@ -1,6 +1,6 @@
 import { ChevronDown, ChevronRight, Layers, ListTodo, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import type { SyncedView } from '@vercel/board'
+import type { MessageView, SyncedView } from '@vercel/board'
 import * as board from './board.ts'
 import { setEditing, useEditing } from './chrome.ts'
 import { Composer } from './composer.tsx'
@@ -88,7 +88,7 @@ export function ThreadPane(props: {
       const synced = syncFrozenProjection(stableProjection.current, t.replies)
       return { projection: synced.projection, trailingReplies: synced.trailing }
     }
-    return { projection: computedProjection, trailingReplies: [] as typeof t extends undefined ? never : NonNullable<typeof t>['replies'] }
+    return { projection: computedProjection, trailingReplies: [] as MessageView[] }
   }, [editingId, computedProjection, t])
   useEffect(() => {
     if (editingId === null) stableProjection.current = computedProjection
