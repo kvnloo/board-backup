@@ -98,6 +98,11 @@ describe('strings in a block', () => {
     expect(optIn).toMatch(/aria-pressed="false">markdown</)
     expect(optIn).toMatch(/aria-pressed="false">escaped</)
     expect(optIn).toContain('jv-str-box')
+
+    // Adversarial unclosed brackets/delimiters stay strictly linear and fast
+    expect(looksLikeMarkdown(`\n${'['.repeat(50_000)}`)).toBe(false)
+    expect(looksLikeMarkdown(`${'*'.repeat(50_000)}\n`)).toBe(false)
+    expect(looksLikeMarkdown(`See [docs](https://example.com)\nline 2`)).toBe(true)
   })
 })
 

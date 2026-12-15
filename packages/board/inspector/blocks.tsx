@@ -210,11 +210,12 @@ type Mode = 'json' | 'markdown' | 'text' | 'escaped'
 function StringRow({ label, description, value, ancestors }: Row & { value: string }) {
   const parsed = useMemo(() => structuredString(value), [value])
   const parsedPreview = useMemo(() => (parsed ? collectionPreview(parsed) : null), [parsed])
+  const markdown = useMemo(() => (!parsed && looksLikeMarkdown(value)), [parsed, value])
   const [open, setOpen] = useState(false)
   const [choice, setChoice] = useState<Mode | undefined>()
   const modes: Mode[] = parsed
     ? ['json', 'text', 'escaped']
-    : looksLikeMarkdown(value)
+    : markdown
       ? ['text', 'markdown', 'escaped']
       : hasEscapes(value)
         ? ['text', 'escaped']
