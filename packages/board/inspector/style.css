@@ -600,6 +600,10 @@ button.file:hover { background: var(--shade-hover); color: var(--bright); }
 .jv { display: grid; grid-template-columns: [gut] var(--jv-gut) [main] minmax(0, 1fr) [act] var(--jv-act) [end]; }
 .jv-root { grid-column: gut / end; cursor: text; }
 .jv-kids { grid-column: gut / end; padding-left: 2ch; }
+.jv-kids:not(:has(> .jv-row > .jv-toggle)) {
+  grid-template-columns: [gut] 0 [main] minmax(0, 1fr) [act] var(--jv-act) [end];
+  padding-left: 3ch;
+}
 .jv-row { display: grid; grid-template-columns: subgrid; grid-column: gut / end; min-height: var(--jv-line); }
 .jv-row > *, .jv-toggle > * { min-width: 0; }
 .jv-toggle { display: grid; grid-template-columns: subgrid; grid-column: gut / act; text-align: left; }
