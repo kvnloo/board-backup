@@ -199,25 +199,21 @@ function TreeRow({
   )
 }
 
-type Row = { label: string; description?: string; contentMediaType?: string; ancestors: readonly object[] }
+type Row = { label: string; description?: string; ancestors: readonly object[] }
 type Mode = 'json' | 'markdown' | 'text' | 'escaped'
 
-function StringRow({ label, description, contentMediaType, value, ancestors }: Row & { value: string }) {
+function StringRow({ label, description, value, ancestors }: Row & { value: string }) {
   const parsed = useMemo(() => structuredString(value), [value])
   const parsedPreview = useMemo(() => (parsed ? collectionPreview(parsed) : null), [parsed])
   const [open, setOpen] = useState(false)
   const [choice, setChoice] = useState<Mode | undefined>()
-  const schemaMarkdown = contentMediaType === 'text/markdown'
-  const markdownCandidate = !parsed && (schemaMarkdown || looksLikeMarkdown(value))
   const modes: Mode[] = parsed
     ? ['json', 'text', 'escaped']
-    : schemaMarkdown
-      ? ['markdown', 'text', 'escaped']
-      : markdownCandidate
-        ? ['text', 'markdown', 'escaped']
-        : hasEscapes(value)
-          ? ['text', 'escaped']
-          : []
+    : looksLikeMarkdown(value)
+      ? ['text', 'markdown', 'escaped']
+      : hasEscapes(value)
+        ? ['text', 'escaped']
+        : []
   const mode = choice && modes.includes(choice) ? choice : modes[0] ?? 'text'
   const key = <span className="jv-key" title={description || label}>{label}:</span>
   const url = /^https?:\/\/\S+$/.test(value)
@@ -428,16 +424,7 @@ function Children({ value, ancestors, fields }: { value: object; ancestors: read
     const name = field?.name ?? keys?.[i] ?? String(i)
     const label = Array.isArray(value) ? `[${i}]` : name
     const child = (value as Record<string, unknown>)[name]
-    rows.push(
-      <PropertyRow
-        key={name}
-        label={label}
-        description={field?.description}
-        contentMediaType={field?.contentMediaType}
-        value={child}
-        ancestors={path}
-      />,
-    )
+    rows.push(<PropertyRow key={name} label={label} description={field?.description} value={child} ancestors={path} />)
   }
   return (
     <div className={fields ? 'jv jv-root' : 'jv jv-kids'} {...nativeMenu}>
