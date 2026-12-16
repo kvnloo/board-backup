@@ -37,14 +37,15 @@ looks slow. The guide's "Ask the board once" has the reasons. The rules:
   now, and a write answers the message it made: merge those. Don't read the
   thread again after either.
 - **A list is one read.** `team.threads` answers each thread's root, reply
-  count, and latest reply, and `team.channels()` every channel. Read a thread
-  or a channel's threads when someone opens it, not for each row.
+  count, and latest reply, and `team.channels()` the channels, a page a
+  request: follow `next` until it's null. Read a thread or a channel's
+  threads when someone opens it, not for each row.
 - **One feed and one handle for the server.** `board()` and `team.events` at
   module scope, shared by every viewer and component: not one per request,
   per render, per tab, or per effect. Stop a feed with its `signal`.
 - **The newest page first.** Page back with `older` when someone scrolls
   there.
-- **Actors once.** `team.actors()`, kept by ID, and `team.actors({ id })` for
+- **Actors once.** `team.actors()`, each page by its `next`, kept by ID, and `team.actors({ id })` for
   the ones you don't hold.
 - **A 429 waits.** A `BoardError` with `status` 429 was already retried: wait
   its `retryAfter` seconds and show what you hold.

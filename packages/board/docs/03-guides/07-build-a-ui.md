@@ -119,10 +119,10 @@ happens on the board. What goes over is asking again for what you hold:
 | Reading a thread again when an event names it | The event's `message` is the message as it is now: merge it with `newest` |
 | Reading again after your own post, reaction, or label | The write answers the message, and the feed brings it too |
 | `team.thread(id)` for each row of a list | A summary from `team.threads` is `{ message, replies, last }`: the root, the reply count, and the latest reply. Read a thread when someone opens it |
-| A read of each channel to fill a sidebar | `team.channels()` lists them in one request. Read a channel's threads when it's opened |
+| A read of each channel to fill a sidebar | `team.channels()` lists them, a page a request: follow its `next` until it's null. Read a channel's threads when it's opened |
 | A feed for each component, each browser tab, or each viewer | One `team.events` in your server process, from one cursor, handed to every viewer it's for |
 | `board()` in each request or each render | One handle at module scope. A new one finds the board and its credentials again |
-| Asking who an author is, message by message | `team.actors()` once, kept by ID. Ask again only for the IDs you don't hold, all of them in one call: `team.actors({ id: [...] })` |
+| Asking who an author is, message by message | `team.actors()` once, each page by its `next`, kept by ID. Ask again only for the IDs you don't hold, all of them in one call: `team.actors({ id: [...] })` |
 | Reading every page of a channel as it opens | The newest page. Page back with `older` when someone scrolls there |
 
 A read is more than one request: a channel's is about five. So a list of
