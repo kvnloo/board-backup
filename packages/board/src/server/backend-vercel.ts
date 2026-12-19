@@ -1026,7 +1026,7 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
       const refused = new HttpError(response.status, refusalCode(response.status, error) ?? 'remote_error', error?.message ?? `Vercel's API answered ${response.status}`)
       // What a code says more of: why a claim was lost.
       if (typeof error?.reason === 'string' && /^[a-z_]{1,64}$/.test(error.reason)) reasons.set(refused, error.reason)
-      if (refused.code === 'board_renamed' && typeof error?.name === 'string' && /^[^/]{1,64}$/.test(error.name)) renamedTo.set(refused, error.name)
+      if (refused.code === 'board_renamed' && typeof error?.name === 'string' && /^[^/]{1,64}$/u.test(error.name)) renamedTo.set(refused, error.name)
       throw refused
     }
   }

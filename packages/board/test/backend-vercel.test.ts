@@ -3537,6 +3537,15 @@ describe('vercel()', () => {
       await expect(board({ name: 'ops', ensure: false, backend: vercel({ team: 'team_test', api: API, fetch: as(api, 'user:u_jb') }) }).post('dev', { text: 'hi' })).rejects.toMatchObject({ code: 'no_board' })
     })
 
+    it('names a renamed board whose new name is 64 characters outside the BMP', async () => {
+      const name = '🚀'.repeat(64)
+      const api = fakeMessageboard({ boards: [{ name, id: 'brd_ops' }], renamed: { ops: 'brd_ops' } })
+      await expect(named(api, 'ops').post('dev', { text: 'hi' })).rejects.toMatchObject({
+        code: 'board_renamed',
+        message: `the board ops was renamed to ${name}.`,
+      })
+    })
+
     it('finds a board by a name that fits in 64 characters once trimmed and NFC-normalized, as the API counts it', async () => {
       const long = 'é'.repeat(64)
       const api = fakeMessageboard({ boards: [{ name: long, id: 'brd_long' }] })
