@@ -275,7 +275,7 @@ describe('vb serve', () => {
     expect(JSON.parse(read.stderr)).toMatchObject({
       status: 'error',
       reason: 'wrong_url',
-      message: `${origin}/tasks answered with a web page, not a board's API.`,
+      message: `${origin}/tasks answered with the inspector's page, not a board's API.`,
       hint: expect.stringContaining('Drop --url'),
     })
     serving.child.kill('SIGINT')
