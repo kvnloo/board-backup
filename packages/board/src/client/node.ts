@@ -572,13 +572,16 @@ function guarded(url: string, doFetch: typeof fetch, suppliedToken?: Resolvable<
   async function attempt(input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> {
     const headers = new Headers(init.headers ?? (input instanceof Request ? input.headers : undefined))
     init = { ...init, headers }
-    // A server on this machine, at its root: no Deployment Protection, and a page there is the app around the board, like vb serve's inspector.
+    // A server on this machine has no Deployment Protection, so a page there is an app's, not a wall: at its
+    // root, the app around the board, like vb serve's inspector; elsewhere, a page like vb inspect's, which shows another board.
     const { hostname, pathname, origin } = new URL(url)
-    if (LOOPBACK.has(hostname) && pathname === '/')
+    if (LOOPBACK.has(hostname))
       return through(doFetch, input, init, null).catch((error) => {
         if (!(error instanceof Wall)) throw error
         throw new BoardError('not_a_board', `${url} answered with a web page, not a board's API.`, error.status, {
-          hint: `Use ${origin}/api/board, where vb serve and an app's board() answer.`,
+          hint: pathname === '/'
+            ? `Use ${origin}/api/board, where vb serve and an app's board() answer, or drop --url if it's a page showing another board, like vb inspect's.`
+            : `Drop --url if it's a page showing another board, like vb inspect's, or use the URL its board() answers at.`,
         })
       })
     // An explicit bypass secret still wins: it's what `vercel env pull` setups used before
