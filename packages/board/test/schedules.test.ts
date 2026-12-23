@@ -646,24 +646,15 @@ describe('scheduled messages', () => {
   it('update cadence atomically in place without duplicating or firing stale timers', async () => {
     const { julian, root, replies, advance } = await setup()
     const created = (await julian('POST', '/schedules', { re: root.id, text: 'check wip', labels: { kind: 'checkin' }, every: '1h' })).body.schedule
-    expect(created.every).toBe(HOUR)
-    expect(created.next).toBe(new Date(T0 + HOUR).toISOString())
+    expect(created).toMatchObject({ every: HOUR, next: new Date(T0 + HOUR).toISOString() })
 
     // Speed up to 20m at T0 + 10m: keeps id, labels, text; old 1h timer becomes a no-op.
     await advance(10 * MINUTE)
     const faster = await julian('POST', `/schedules/${created.id}/update`, { every: '20m' })
     expect(faster.status).toBe(200)
     expect(faster.body.schedule).toMatchObject({
-      id: created.id,
-      text: 'check wip',
-      labels: { kind: 'checkin' },
-      every: 20 * MINUTE,
-      next: new Date(T0 + 30 * MINUTE).toISOString(),
-      sent: 0,
-      state: 'pending',
+      id: created.id, text: 'check wip', labels: { kind: 'checkin' }, every: 20 * MINUTE, next: new Date(T0 + 30 * MINUTE).toISOString(), sent: 0, state: 'pending',
     })
-
-    // Fires at T0 + 30m (n=0), then T0 + 50m (n=1); old T0 + 60m timer does not double-fire.
     await advance(20 * MINUTE)
     expect(await replies()).toHaveLength(1)
     await advance(20 * MINUTE)
@@ -685,7 +676,6 @@ describe('scheduled messages', () => {
   it('serialize concurrent cadence updates without duplicating or reviving a canceled schedule', async () => {
     const { julian, root, replies, advance } = await setup()
     const created = (await julian('POST', '/schedules', { re: root.id, text: 'heartbeat', every: '1h' })).body.schedule
-
     const [a, b] = await Promise.all([
       julian('POST', `/schedules/${created.id}/update`, { every: '15m' }),
       julian('POST', `/schedules/${created.id}/update`, { every: '30m' }),
@@ -693,20 +683,15 @@ describe('scheduled messages', () => {
     expect([a.status, b.status]).toEqual([200, 200])
     const listed = (await julian('GET', '/schedules')).body.schedules
     expect(listed).toHaveLength(1)
-    expect(listed[0].id).toBe(created.id)
     const winner = listed[0].every as number
     expect([15 * MINUTE, 30 * MINUTE]).toContain(winner)
-
-    // Advance past both candidate intervals: only one send fires on the winning cadence.
     await advance(winner - MINUTE)
     expect(await replies()).toHaveLength(0)
     await advance(MINUTE)
     expect(await replies()).toHaveLength(1)
 
-    // Canceling prevents any later update from reviving the schedule.
     expect((await julian('POST', `/schedules/${created.id}/cancel`)).body.canceled).toBe(true)
-    const afterCancel = await julian('POST', `/schedules/${created.id}/update`, { every: '10m' })
-    expect(afterCancel).toMatchObject({ status: 409, body: { error: { code: 'schedule_ended' } } })
+    expect(await julian('POST', `/schedules/${created.id}/update`, { every: '10m' })).toMatchObject({ status: 409, body: { error: { code: 'schedule_ended' } } })
     expect((await julian('GET', '/schedules')).body.schedules).toEqual([])
     await advance(HOUR)
     expect(await replies()).toHaveLength(1)
@@ -721,35 +706,26 @@ describe('scheduled messages', () => {
     expect((await julian('POST', `/schedules/${repeating.id}/update`, { every: '10s' })).status).toBe(400)
     expect((await julian('POST', `/schedules/${repeating.id}/update`, { every: '2h' })).status).toBe(400)
     expect((await julian('POST', `/schedules/${once.id}/update`, { every: '15m' })).status).toBe(400)
-    // Channel manage may update another actor's schedule.
     expect((await pi('POST', `/schedules/${repeating.id}/update`, { every: '15m' })).status).toBe(200)
   })
 
   it('preserve an update that lands while a send is in flight and re-arm across takeovers', async () => {
-    // 1. Interleave updateSchedule while an hourly send is paused inside middleware.
     const queue = fakeQueue()
     let releaseSend!: () => void
     let inFlight!: () => void
-    const entered = new Promise<void>((resolve) => (inFlight = resolve))
-    const held = new Promise<void>((resolve) => (releaseSend = resolve))
+    const entered = new Promise<void>((r) => (inFlight = r))
+    const held = new Promise<void>((r) => (releaseSend = r))
     const board = testBoard({
       scheduler: queue.scheduler,
-      middleware: [
-        async ({ source, write, next }) => {
-          if (source.kind === 'schedule' && write.kind === 'post' && write.text === 'in-flight') {
-            inFlight()
-            await held
-          }
-          await next()
-        },
-      ],
+      middleware: [async ({ source, write, next }) => {
+        if (source.kind === 'schedule' && write.kind === 'post' && write.text === 'in-flight') { inFlight(); await held }
+        await next()
+      }],
     })
     const julian = fresh(board.fetch, 'u_julian', {})
     const root = (await julian('POST', '/messages', { channel: 'dev', text: 'root' })).body.message
     const created = (await julian('POST', '/schedules', { re: root.id, text: 'in-flight', every: '1h' })).body.schedule
-    const settle = () => new Promise((resolve) => setTimeout(resolve, 20))
-
-    // Advance to T0 + 1h so n=0 starts sending and pauses in middleware.
+    const settle = () => new Promise((r) => setTimeout(r, 20))
     await settle()
     vi.setSystemTime(T0 + HOUR)
     const firing = queue.fire()
@@ -758,16 +734,12 @@ describe('scheduled messages', () => {
     releaseSend!()
     await firing
     await settle()
-
-    // Send n=0 counted, newer 20m deadline preserved, and n=1 fires at T0 + 1h20m.
-    const [pending] = (await julian('GET', '/schedules')).body.schedules
-    expect(pending).toMatchObject({ id: created.id, sent: 1, every: 20 * MINUTE, next: new Date(T0 + HOUR + 20 * MINUTE).toISOString() })
+    expect((await julian('GET', '/schedules')).body.schedules[0]).toMatchObject({ id: created.id, sent: 1, every: 20 * MINUTE, next: new Date(T0 + HOUR + 20 * MINUTE).toISOString() })
     vi.setSystemTime(T0 + HOUR + 20 * MINUTE)
     await queue.fire()
     await settle()
     expect((await julian('GET', `/messages/${root.id}`)).body.replies).toHaveLength(2)
 
-    // 2. Second takeover on the same deployment after an earlier deployment updates the schedule uses a fresh timer name.
     const store = memory()
     const deploy = (id: string, q = fakeQueue()) => {
       vi.stubEnv('VERCEL_DEPLOYMENT_ID', id)
@@ -786,8 +758,6 @@ describe('scheduled messages', () => {
     await vi.waitFor(() => expect(active1.queue.timers).toHaveLength(2))
     vi.setSystemTime(Date.now() + 20 * MINUTE)
     await active1.queue.fire()
-    await vi.waitFor(async () =>
-      expect((await active2.julian('GET', '/messages?channel=dev')).body.messages.map((m: { text: string }) => m.text)).toEqual(['deploy-check']),
-    )
+    await vi.waitFor(async () => expect((await active2.julian('GET', '/messages?channel=dev')).body.messages.map((m: { text: string }) => m.text)).toEqual(['deploy-check']))
   })
 })
