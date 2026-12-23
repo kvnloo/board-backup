@@ -689,17 +689,17 @@ describe('scheduled messages', () => {
   })
 
   it('enforce access and validation on schedule updates', async () => {
-    const { julian, pi, root, advance } = await setup()
-    const repeating = (await julian('POST', '/schedules', { re: root.id, text: 'ping', every: '30m', until: new Date(T0 + HOUR).toISOString() })).body.schedule
+    const { board, julian, pi, root, advance } = await setup()
+    const repeating = (await julian('POST', '/schedules', { re: root.id, text: 'ping', labels: { kind: 'checkin' }, every: '30m', until: new Date(T0 + HOUR).toISOString() })).body.schedule
     const once = (await julian('POST', '/schedules', { re: root.id, text: 'once', in: '30m' })).body.schedule
     expect((await julian('POST', '/schedules/s999/update', { every: '10m' })).status).toBe(404)
     expect((await julian('POST', `/schedules/${repeating.id}/update`, {})).status).toBe(400)
     expect((await julian('POST', `/schedules/${repeating.id}/update`, { every: '10s' })).status).toBe(400)
     expect((await julian('POST', `/schedules/${repeating.id}/update`, { every: '2h' })).status).toBe(400)
     expect((await julian('POST', `/schedules/${once.id}/update`, { every: '15m' })).status).toBe(400)
-    // Only the creator may update a schedule's cadence; manage cannot speed up another actor's sends.
     expect((await pi('POST', `/schedules/${repeating.id}/update`, { every: '15m' })).status).toBe(403)
-    // Same-interval update is a no-op and leaves next unchanged even after time passes.
+    const julianNoLabel = fresh(board.fetch, 'u_julian', { 'x-board-can': 'dev=read,post' })
+    expect((await julianNoLabel('POST', `/schedules/${repeating.id}/update`, { every: '15m' })).status).toBe(403)
     await advance(5 * MINUTE)
     const same = await julian('POST', `/schedules/${repeating.id}/update`, { every: '30m' })
     expect(same.status).toBe(200)

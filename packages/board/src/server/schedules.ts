@@ -575,6 +575,7 @@ export function createSchedules(options: { store?: A2Store | undefined; schedule
         if (!identity.principal.access.readable(schedule!.channel)) throw missing()
         throw forbidden('only its creator may update a schedule')
       }
+      if (Object.keys(schedule!.labels).length > 0) authorize(identity.principal.access, 'label', schedule!.channel)
       if (schedule!.next === null) throw new HttpError(409, 'schedule_ended', 'this schedule is already done or canceled')
       if (schedule!.every === null) throw badRequest('only repeating schedules have an `every` interval to update')
 
