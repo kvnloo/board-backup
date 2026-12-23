@@ -243,6 +243,15 @@ export const schedulesContract = contract({
        */
       reason: z.enum(['canceled', 'thread_deleted', 'dropped', 'revoked']),
     }),
+    /** A pending schedule's timing changed in place: its repeat interval, stop, and next send. */
+    'schedule.updated': z.object({
+      id: z.number().int().positive(),
+      by: Author,
+      every: Millis.nullable(),
+      until: Millis.nullable(),
+      times: z.number().int().positive().nullable(),
+      next: Millis,
+    }),
     /** (server) A timer: send `n` is due at `at`. */
     'schedule.due': z.object({ id: z.number().int().positive(), n: z.number().int().nonnegative(), at: Millis }),
     /** (server) Send `n` was posted as `message`; the next is due at `next`, or never. */

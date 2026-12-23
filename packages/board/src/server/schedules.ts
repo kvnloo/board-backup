@@ -1,6 +1,6 @@
 import { idempotentId, reducer } from 'experimental-a2'
 import { consumer, createServer, type A2Scheduler, type A2Store, type ConsumerContext } from 'experimental-a2/server'
-import type { ScheduleBodyOutput, ScheduleView, SchedulesQueryOutput } from '../api/routes.ts'
+import type { ScheduleBodyOutput, ScheduleView, SchedulesQueryOutput, UpdateScheduleBodyOutput } from '../api/routes.ts'
 import { duration } from '../client/client.ts'
 import {
   SCHEDULES_SESSION,
@@ -57,6 +57,8 @@ export type Schedule = {
   /** The last message it posted. */
   last: number | null
   canceled: { by: Author; reason: 'canceled' | 'thread_deleted' | 'dropped' | 'revoked' } | null
+  /** Log index of the last timing update, so takeovers re-arm schedules updated since the watermark. */
+  updated?: number
 }
 
 /**
@@ -113,6 +115,16 @@ export function foldSchedules(state: SchedulesState, event: ScheduleEvent): Sche
       if (!schedule || schedule.next === null) return state
       schedule.next = null
       schedule.canceled = { by: event.payload.by, reason: event.payload.reason }
+      return state
+    }
+    case 'schedule.updated': {
+      const schedule = state.byId[event.payload.id]
+      if (!schedule || schedule.next === null) return state
+      schedule.every = event.payload.every
+      schedule.until = event.payload.until
+      schedule.times = event.payload.times
+      schedule.next = event.payload.next
+      schedule.updated = event.index
       return state
     }
     case 'schedule.fired': {
@@ -320,16 +332,18 @@ export function createSchedules(options: { store?: A2Store | undefined; schedule
   const arming = consumer({
     contract: schedulesContract,
     name: 'board-schedules',
-    types: ['schedule.created'],
+    types: ['schedule.created', 'schedule.updated'],
     lane: 'schedules',
     backfill: true,
   }).run(async (ctx) => {
     if (!options.scheduler) return
     // Latest, not through `schedule.created`: one that has sent since waits on a later send.
     const { state } = await ctx.session.state(schedulesReducer, { through: 'latest' })
-    const schedule = state.byId[ctx.event.index]
+    const id = ctx.event.type === 'schedule.created' ? ctx.event.index : ctx.event.payload.id
+    const schedule = state.byId[id]
     if (!schedule || schedule.next === null) return
-    await arm('first', schedule.id, schedule.sent, schedule.next)
+    const name = ctx.event.type === 'schedule.created' ? 'first' : `update-${ctx.event.index}`
+    await arm(name, schedule.id, schedule.sent, schedule.next)
   })
 
   /** Makes each due send, one schedule at a time. */
@@ -374,7 +388,7 @@ export function createSchedules(options: { store?: A2Store | undefined; schedule
     // scheduler's timers outlive the instance that armed them, which is what the watermark records.
     const durable = !(options.scheduler as { inProcess?: boolean } | undefined)?.inProcess
     const armed = durable ? (state.takeover!.armed ?? -1) : -1
-    const unarmed = Object.values(state.byId).filter((schedule) => schedule.id > armed && schedule.next !== null)
+    const unarmed = Object.values(state.byId).filter((schedule) => (schedule.updated ?? schedule.id) > armed && schedule.next !== null)
     // Nothing new since the last instance armed them: a read, and no timers or writes.
     if (durable && unarmed.length === 0 && state.takeover!.armed != null) return
     for (const schedule of unarmed) await arm(`takeover-${since}`, schedule.id, schedule.sent, schedule.next!)
@@ -524,6 +538,62 @@ export function createSchedules(options: { store?: A2Store | undefined; schedule
       if (created.next !== null) await arm('first', created.id, created.sent, created.next)
       const { state: actors } = await writes.session.state(actorsReducer)
       return { schedule: scheduleView(created, actors) }
+    },
+
+    /**
+     * Atomically updates a pending schedule's timing in place: its creator while
+     * they can post there, or `manage` in its channel. Ended schedules return 409.
+     */
+    async update(identity: Identity, id: number, body: UpdateScheduleBodyOutput): Promise<{ schedule: ScheduleView }> {
+      if (!writes) throw new Error('schedules used before the board bound them')
+      if (!options.scheduler) throw new HttpError(501, 'no_scheduler', "this board has no scheduler, so it can't send later")
+      const { state } = await session.state(schedulesReducer)
+      const missing = () => notFound(`schedule not found: s${id}`, 'schedule_not_found')
+      if (!state.byId[id]) throw missing()
+      const [schedule] = await placed([state.byId[id]])
+      if (!createdBy(schedule!, identity)) authorize(identity.principal.access, 'manage', schedule!.channel, missing)
+      if (schedule!.next === null) throw new HttpError(409, 'schedule_ended', 'this schedule is already done or canceled')
+
+      const now = Date.now()
+      const every = body.every !== undefined ? duration(body.every) : schedule!.every
+      if (every !== null && every < MIN_EVERY_MS) throw badRequest('`every` is at least 1m')
+      if (every !== null && every > MAX_AHEAD_MS) throw badRequest('`every` is at most a year')
+      const until =
+        body.until !== undefined
+          ? body.until === null ? null : Date.parse(body.until)
+          : body.times !== undefined && body.times !== null ? null : schedule!.until
+      const times =
+        body.times !== undefined
+          ? body.times
+          : body.until !== undefined && body.until !== null ? null : schedule!.times
+      if (every === null && (until !== null || times !== null))
+        throw badRequest('`until` and `times` stop a repeat: add `every`')
+      if (times !== null && times <= schedule!.sent)
+        throw badRequest(`\`times\` must be greater than sends already posted (${schedule!.sent})`)
+      const next =
+        body.at !== undefined
+          ? Date.parse(body.at)
+          : body.in !== undefined
+            ? now + duration(body.in)
+            : body.every !== undefined
+              ? now + every!
+              : schedule!.next
+      if (next < now - 60_000) throw badRequest('`at` is in the past')
+      if (until !== null && until < next) throw badRequest('the schedule stops before its next send')
+      if (next > now + MAX_AHEAD_MS || (until !== null && until > now + MAX_AHEAD_MS))
+        throw badRequest('a schedule reaches at most a year out: its next send and its stop')
+
+      const [row] = await session.append({
+        type: 'schedule.updated',
+        payload: { id, by: identity.author, every, until, times, next },
+      })
+      writes.reads.renames.landed()
+      const { state: after } = await session.state(schedulesReducer)
+      const updated = after.byId[id]!
+      if (updated.next === null) throw new HttpError(409, 'schedule_ended', 'this schedule is already done or canceled')
+      await arm(`update-${row!.index}`, updated.id, updated.sent, updated.next)
+      const { state: actors } = await writes.session.state(actorsReducer)
+      return { schedule: scheduleView({ ...updated, channel: schedule!.channel }, actors) }
     },
 
     /**

@@ -642,4 +642,84 @@ describe('scheduled messages', () => {
     const noScheduler = await plain('POST', '/schedules', { re: thread.message.id, text: 'later', in: '1h' })
     expect(noScheduler).toMatchObject({ status: 501, body: { error: { code: 'no_scheduler' } } })
   })
+
+  it('update cadence atomically in place without duplicating or firing stale timers', async () => {
+    const { julian, root, replies, advance } = await setup()
+    const created = (await julian('POST', '/schedules', { re: root.id, text: 'check wip', labels: { kind: 'checkin' }, every: '1h' })).body.schedule
+    expect(created.every).toBe(HOUR)
+    expect(created.next).toBe(new Date(T0 + HOUR).toISOString())
+
+    // Speed up to 20m at T0 + 10m: keeps id, labels, text; old 1h timer becomes a no-op.
+    await advance(10 * MINUTE)
+    const faster = await julian('POST', `/schedules/${created.id}/update`, { every: '20m' })
+    expect(faster.status).toBe(200)
+    expect(faster.body.schedule).toMatchObject({
+      id: created.id,
+      text: 'check wip',
+      labels: { kind: 'checkin' },
+      every: 20 * MINUTE,
+      next: new Date(T0 + 30 * MINUTE).toISOString(),
+      sent: 0,
+      state: 'pending',
+    })
+
+    // Fires at T0 + 30m (n=0), then T0 + 50m (n=1); old T0 + 60m timer does not double-fire.
+    await advance(20 * MINUTE)
+    expect(await replies()).toHaveLength(1)
+    await advance(20 * MINUTE)
+    expect(await replies()).toHaveLength(2)
+    await advance(10 * MINUTE)
+    expect(await replies()).toHaveLength(2)
+
+    // Back off to 2h at T0 + 60m: old T0 + 70m timer no-ops, next send fires at T0 + 180m.
+    const slower = await julian('POST', `/schedules/${created.id}/update`, { every: '2h' })
+    expect(slower.status).toBe(200)
+    expect(slower.body.schedule).toMatchObject({ id: created.id, every: 2 * HOUR, sent: 2, next: new Date(T0 + 3 * HOUR).toISOString() })
+    await advance(HOUR)
+    expect(await replies()).toHaveLength(2)
+    await advance(HOUR)
+    expect(await replies()).toHaveLength(3)
+    expect((await julian('GET', '/schedules')).body.schedules).toHaveLength(1)
+  })
+
+  it('serialize concurrent cadence updates without duplicating or reviving a canceled schedule', async () => {
+    const { julian, root, replies, advance } = await setup()
+    const created = (await julian('POST', '/schedules', { re: root.id, text: 'heartbeat', every: '1h' })).body.schedule
+
+    const [a, b] = await Promise.all([
+      julian('POST', `/schedules/${created.id}/update`, { every: '15m' }),
+      julian('POST', `/schedules/${created.id}/update`, { every: '30m' }),
+    ])
+    expect([a.status, b.status]).toEqual([200, 200])
+    const listed = (await julian('GET', '/schedules')).body.schedules
+    expect(listed).toHaveLength(1)
+    expect(listed[0].id).toBe(created.id)
+    const winner = listed[0].every as number
+    expect([15 * MINUTE, 30 * MINUTE]).toContain(winner)
+
+    // Advance past both candidate intervals: only one send fires on the winning cadence.
+    await advance(winner - MINUTE)
+    expect(await replies()).toHaveLength(0)
+    await advance(MINUTE)
+    expect(await replies()).toHaveLength(1)
+
+    // Canceling prevents any later update from reviving the schedule.
+    expect((await julian('POST', `/schedules/${created.id}/cancel`)).body.canceled).toBe(true)
+    const afterCancel = await julian('POST', `/schedules/${created.id}/update`, { every: '10m' })
+    expect(afterCancel).toMatchObject({ status: 409, body: { error: { code: 'schedule_ended' } } })
+    expect((await julian('GET', '/schedules')).body.schedules).toEqual([])
+    await advance(HOUR)
+    expect(await replies()).toHaveLength(1)
+  })
+
+  it('enforce access and validation on schedule updates', async () => {
+    const { julian, pi, root } = await setup()
+    const created = (await julian('POST', '/schedules', { re: root.id, text: 'ping', every: '30m' })).body.schedule
+    expect((await julian('POST', '/schedules/s999/update', { every: '10m' })).status).toBe(404)
+    expect((await julian('POST', `/schedules/${created.id}/update`, {})).status).toBe(400)
+    expect((await julian('POST', `/schedules/${created.id}/update`, { every: '10s' })).status).toBe(400)
+    expect((await julian('POST', `/schedules/${created.id}/update`, { in: '5m', at: new Date(T0 + HOUR).toISOString() })).status).toBe(400)
+    // Channel manage may update another actor's schedule.
+    expect((await pi('POST', `/schedules/${created.id}/update`, { every: '15m' })).status).toBe(200)
+  })
 })
