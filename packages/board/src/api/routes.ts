@@ -1543,7 +1543,7 @@ export const routes = {
   /** Posts a message later, as the caller: needs a scheduler. */
   schedule: { method: 'POST', path: '/schedules', body: ScheduleBody },
   schedules: { method: 'GET', path: '/schedules', query: SchedulesQuery },
-  /** Its creator, or manage in its channel, may update a pending repeating schedule's interval in place. */
+  /** Only its creator (while they can post there) may update a pending repeating schedule's interval in place. */
   updateSchedule: { method: 'POST', path: '/schedules/:id/update', body: UpdateScheduleBody },
   /** Its creator, or manage in its channel, may cancel a schedule. Canceling one that's done is a no-op. */
   cancelSchedule: { method: 'POST', path: '/schedules/:id/cancel' },

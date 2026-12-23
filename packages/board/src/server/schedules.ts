@@ -13,7 +13,7 @@ import { authorize, type Access } from './access.ts'
 import { wroteAs, type Granted, type Known, type Principal } from './auth.ts'
 import { actorsReducer } from '../contract/reducers.ts'
 import type { ActorsState } from '../contract/folds.ts'
-import { badRequest, HttpError, notFound } from './errors.ts'
+import { badRequest, forbidden, HttpError, notFound } from './errors.ts'
 import { authorizePost, deploymentIdentity, type Identity, type WriteContext } from './writes.ts'
 import type { WriteOrigin } from './origin.ts'
 import { DroppedError } from './middleware.ts'
@@ -152,7 +152,8 @@ export function foldSchedules(state: SchedulesState, event: ScheduleEvent): Sche
 
 export const schedulesReducer = reducer({
   contract: schedulesContract,
-  name: 'board.schedules.v2',
+  // v3 folds `schedule.updated`: a snapshot an older deployment made may have passed one by.
+  name: 'board.schedules.v3',
   initialState: { byId: {}, takeover: null } as SchedulesState,
 })
   .fold(foldSchedules)
@@ -560,7 +561,8 @@ export function createSchedules(options: { store?: A2Store | undefined; schedule
 
     /**
      * Atomically updates a pending repeating schedule's interval (`every`) in place:
-     * its creator while they can post there, or `manage` in its channel. Ended schedules return 409.
+     * only its creator while they can post there (403 for other readers, 404 where
+     * unreadable). Ended schedules return 409; the same `every` is a no-op.
      */
     async update(identity: Identity, id: number, body: UpdateScheduleBodyOutput): Promise<{ schedule: ScheduleView }> {
       if (!writes) throw new Error('schedules used before the board bound them')
@@ -569,13 +571,20 @@ export function createSchedules(options: { store?: A2Store | undefined; schedule
       const missing = () => notFound(`schedule not found: s${id}`, 'schedule_not_found')
       if (!state.byId[id]) throw missing()
       const [schedule] = await placed([state.byId[id]])
-      if (!createdBy(schedule!, identity)) authorize(identity.principal.access, 'manage', schedule!.channel, missing)
+      if (!createdBy(schedule!, identity)) {
+        if (!identity.principal.access.readable(schedule!.channel)) throw missing()
+        throw forbidden('only its creator may update a schedule')
+      }
       if (schedule!.next === null) throw new HttpError(409, 'schedule_ended', 'this schedule is already done or canceled')
       if (schedule!.every === null) throw badRequest('only repeating schedules have an `every` interval to update')
 
       const every = duration(body.every)
       if (every < MIN_EVERY_MS) throw badRequest('`every` is at least 1m')
       if (every > MAX_AHEAD_MS) throw badRequest('`every` is at most a year')
+      if (every === schedule!.every) {
+        const { state: actors } = await writes.session.state(actorsReducer)
+        return { schedule: scheduleView(schedule!, actors) }
+      }
       const next = Date.now() + every
       if (schedule!.until !== null && next > schedule!.until)
         throw badRequest('the schedule stops before its next send')

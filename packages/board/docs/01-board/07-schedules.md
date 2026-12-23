@@ -112,6 +112,9 @@ await team.cancelSchedule(reminder.id)   // { schedule, canceled }
   already posted. Downtime doesn't replay: the next send is the next slot after
   now, so a board that was down sends once rather than catching up on every
   missed slot.
+- **Changing `every` moves the next send to `now + every`.** Calling
+  `updateSchedule` with the same `every` is a no-op and leaves the next send
+  where it is.
 - **Vercel's board takes no files on a scheduled message or `updateSchedule` yet:** those answer
   501 `not_supported`.
 - **A board that keeps no schedules refuses.** `POST /schedules`, `schedule()`,

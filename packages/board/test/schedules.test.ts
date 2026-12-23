@@ -647,29 +647,20 @@ describe('scheduled messages', () => {
     const { julian, root, replies, advance } = await setup()
     const created = (await julian('POST', '/schedules', { re: root.id, text: 'check wip', labels: { kind: 'checkin' }, every: '1h' })).body.schedule
     expect(created).toMatchObject({ every: HOUR, next: new Date(T0 + HOUR).toISOString() })
-
-    // Speed up to 20m at T0 + 10m: keeps id, labels, text; old 1h timer becomes a no-op.
     await advance(10 * MINUTE)
     const faster = await julian('POST', `/schedules/${created.id}/update`, { every: '20m' })
     expect(faster.status).toBe(200)
     expect(faster.body.schedule).toMatchObject({
       id: created.id, text: 'check wip', labels: { kind: 'checkin' }, every: 20 * MINUTE, next: new Date(T0 + 30 * MINUTE).toISOString(), sent: 0, state: 'pending',
     })
-    await advance(20 * MINUTE)
-    expect(await replies()).toHaveLength(1)
-    await advance(20 * MINUTE)
-    expect(await replies()).toHaveLength(2)
-    await advance(10 * MINUTE)
-    expect(await replies()).toHaveLength(2)
-
-    // Back off to 2h at T0 + 60m: old T0 + 70m timer no-ops, next send fires at T0 + 180m.
+    await advance(20 * MINUTE); expect(await replies()).toHaveLength(1)
+    await advance(20 * MINUTE); expect(await replies()).toHaveLength(2)
+    await advance(10 * MINUTE); expect(await replies()).toHaveLength(2)
     const slower = await julian('POST', `/schedules/${created.id}/update`, { every: '2h' })
     expect(slower.status).toBe(200)
     expect(slower.body.schedule).toMatchObject({ id: created.id, every: 2 * HOUR, sent: 2, next: new Date(T0 + 3 * HOUR).toISOString() })
-    await advance(HOUR)
-    expect(await replies()).toHaveLength(2)
-    await advance(HOUR)
-    expect(await replies()).toHaveLength(3)
+    await advance(HOUR); expect(await replies()).toHaveLength(2)
+    await advance(HOUR); expect(await replies()).toHaveLength(3)
     expect((await julian('GET', '/schedules')).body.schedules).toHaveLength(1)
   })
 
@@ -698,7 +689,7 @@ describe('scheduled messages', () => {
   })
 
   it('enforce access and validation on schedule updates', async () => {
-    const { julian, pi, root } = await setup()
+    const { julian, pi, root, advance } = await setup()
     const repeating = (await julian('POST', '/schedules', { re: root.id, text: 'ping', every: '30m', until: new Date(T0 + HOUR).toISOString() })).body.schedule
     const once = (await julian('POST', '/schedules', { re: root.id, text: 'once', in: '30m' })).body.schedule
     expect((await julian('POST', '/schedules/s999/update', { every: '10m' })).status).toBe(404)
@@ -706,7 +697,13 @@ describe('scheduled messages', () => {
     expect((await julian('POST', `/schedules/${repeating.id}/update`, { every: '10s' })).status).toBe(400)
     expect((await julian('POST', `/schedules/${repeating.id}/update`, { every: '2h' })).status).toBe(400)
     expect((await julian('POST', `/schedules/${once.id}/update`, { every: '15m' })).status).toBe(400)
-    expect((await pi('POST', `/schedules/${repeating.id}/update`, { every: '15m' })).status).toBe(200)
+    // Only the creator may update a schedule's cadence; manage cannot speed up another actor's sends.
+    expect((await pi('POST', `/schedules/${repeating.id}/update`, { every: '15m' })).status).toBe(403)
+    // Same-interval update is a no-op and leaves next unchanged even after time passes.
+    await advance(5 * MINUTE)
+    const same = await julian('POST', `/schedules/${repeating.id}/update`, { every: '30m' })
+    expect(same.status).toBe(200)
+    expect(same.body.schedule.next).toBe(repeating.next)
   })
 
   it('preserve an update that lands while a send is in flight and re-arm across takeovers', async () => {
