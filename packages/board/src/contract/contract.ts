@@ -243,23 +243,24 @@ export const schedulesContract = contract({
        */
       reason: z.enum(['canceled', 'thread_deleted', 'dropped', 'revoked']),
     }),
-    /** A pending schedule's timing changed in place: its repeat interval, stop, and next send. */
+    /** A pending schedule's timing changed in place: only fields present in the payload change. */
     'schedule.updated': z.object({
       id: z.number().int().positive(),
       by: Author,
-      every: Millis.nullable(),
-      until: Millis.nullable(),
-      times: z.number().int().positive().nullable(),
-      next: Millis,
+      every: Millis.optional(),
+      until: Millis.nullable().optional(),
+      times: z.number().int().positive().nullable().optional(),
+      next: Millis.optional(),
     }),
     /** (server) A timer: send `n` is due at `at`. */
     'schedule.due': z.object({ id: z.number().int().positive(), n: z.number().int().nonnegative(), at: Millis }),
-    /** (server) Send `n` was posted as `message`; the next is due at `next`, or never. */
+    /** (server) Send `n` was posted as `message`; the next is due at `next`, or never. `from` is `updated` when read. */
     'schedule.fired': z.object({
       id: z.number().int().positive(),
       n: z.number().int().nonnegative(),
       message: MessageId,
       next: Millis.nullable(),
+      from: z.number().int().nonnegative().optional(),
     }),
     /** (server) The Vercel deployment `deployment` took over every send: an earlier one's timers no longer post. */
     'schedule.takeover': z.object({ deployment: z.string().min(1) }),

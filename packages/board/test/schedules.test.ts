@@ -722,4 +722,81 @@ describe('scheduled messages', () => {
     // Channel manage may update another actor's schedule.
     expect((await pi('POST', `/schedules/${created.id}/update`, { every: '15m' })).status).toBe(200)
   })
+
+  it('preserve an update that lands while a send is in flight, merge disjoint concurrent updates, and re-arm across takeovers', async () => {
+    // 1. Interleave updateSchedule while an hourly send is paused inside middleware.
+    const queue = fakeQueue()
+    let releaseSend!: () => void
+    let inFlight!: () => void
+    const entered = new Promise<void>((resolve) => (inFlight = resolve))
+    const held = new Promise<void>((resolve) => (releaseSend = resolve))
+    const board = testBoard({
+      scheduler: queue.scheduler,
+      middleware: [
+        async ({ source, write, next }) => {
+          if (source.kind === 'schedule' && write.kind === 'post' && write.text === 'in-flight') {
+            inFlight()
+            await held
+          }
+          await next()
+        },
+      ],
+    })
+    const julian = fresh(board.fetch, 'u_julian', {})
+    const root = (await julian('POST', '/messages', { channel: 'dev', text: 'root' })).body.message
+    const created = (await julian('POST', '/schedules', { re: root.id, text: 'in-flight', every: '1h' })).body.schedule
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 20))
+
+    // Advance to T0 + 1h so n=0 starts sending and pauses in middleware.
+    await settle()
+    vi.setSystemTime(T0 + HOUR)
+    const firing = queue.fire()
+    await entered
+    const updated = await julian('POST', `/schedules/${created.id}/update`, { every: '20m' })
+    expect(updated.status).toBe(200)
+    releaseSend!()
+    await firing
+    await settle()
+
+    // Send n=0 counted, newer 20m deadline preserved, and n=1 fires at T0 + 1h20m.
+    const [pending] = (await julian('GET', '/schedules')).body.schedules
+    expect(pending).toMatchObject({ id: created.id, sent: 1, every: 20 * MINUTE, next: new Date(T0 + HOUR + 20 * MINUTE).toISOString() })
+    vi.setSystemTime(T0 + HOUR + 20 * MINUTE)
+    await queue.fire()
+    await settle()
+    expect((await julian('GET', `/messages/${root.id}`)).body.replies).toHaveLength(2)
+
+    // 2. Disjoint concurrent updates ({ every: '15m' } and { times: 4 }) both survive.
+    const [u1, u2] = await Promise.all([
+      julian('POST', `/schedules/${created.id}/update`, { every: '15m' }),
+      julian('POST', `/schedules/${created.id}/update`, { times: 4 }),
+    ])
+    expect([u1.status, u2.status]).toEqual([200, 200])
+    expect((await julian('GET', '/schedules')).body.schedules[0]).toMatchObject({ every: 15 * MINUTE, times: 4 })
+
+    // 3. Second takeover on the same deployment after an earlier deployment updates the schedule uses a fresh timer name.
+    const store = memory()
+    const deploy = (id: string, q = fakeQueue()) => {
+      vi.stubEnv('VERCEL_DEPLOYMENT_ID', id)
+      const d = testBoard({ store, scheduler: q.scheduler })
+      vi.unstubAllEnvs()
+      return { queue: q, julian: fresh(d.fetch, 'u_julian', {}) }
+    }
+    const prev = deploy('dpl_prev')
+    const s = (await prev.julian('POST', '/schedules', { channel: 'dev', text: 'deploy-check', every: '1h' })).body.schedule
+    const active1 = deploy('dpl_active')
+    await active1.julian('GET', '/me')
+    await vi.waitFor(() => expect(active1.queue.timers).toHaveLength(1))
+    // Previous deployment handles updateSchedule and drains its own arming consumer.
+    expect((await prev.julian('POST', `/schedules/${s.id}/update`, { every: '20m' })).status).toBe(200)
+    // Fresh instance on the active deployment takes over again and must arm a distinct replacement timer.
+    const active2 = deploy('dpl_active', active1.queue)
+    await active2.julian('GET', '/me')
+    await vi.waitFor(() => expect(active1.queue.timers).toHaveLength(2))
+    vi.setSystemTime(Date.now() + 20 * MINUTE)
+    await active1.queue.fire()
+    await vi.waitFor(async () =>
+      expect((await active2.julian('GET', '/messages?channel=dev')).body.messages.map((m: { text: string }) => m.text)).toEqual(['deploy-check']),
+    )
+  })
 })

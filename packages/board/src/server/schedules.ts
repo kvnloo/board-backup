@@ -120,10 +120,22 @@ export function foldSchedules(state: SchedulesState, event: ScheduleEvent): Sche
     case 'schedule.updated': {
       const schedule = state.byId[event.payload.id]
       if (!schedule || schedule.next === null) return state
-      schedule.every = event.payload.every
-      schedule.until = event.payload.until
-      schedule.times = event.payload.times
-      schedule.next = event.payload.next
+      if (event.payload.every !== undefined) schedule.every = event.payload.every
+      if (event.payload.until !== undefined) {
+        schedule.until = event.payload.until
+        if (event.payload.until !== null) schedule.times = null
+      }
+      if (event.payload.times !== undefined) {
+        schedule.times = event.payload.times
+        if (event.payload.times !== null) schedule.until = null
+      }
+      if (event.payload.next !== undefined) schedule.next = event.payload.next
+      if (
+        (schedule.times !== null && schedule.sent >= schedule.times) ||
+        (schedule.until !== null && schedule.next > schedule.until)
+      ) {
+        schedule.next = null
+      }
       schedule.updated = event.index
       return state
     }
@@ -132,7 +144,17 @@ export function foldSchedules(state: SchedulesState, event: ScheduleEvent): Sche
       if (!schedule || schedule.next === null || schedule.sent !== event.payload.n) return state
       schedule.sent++
       schedule.last = event.payload.message
-      schedule.next = event.payload.next
+      // A concurrent schedule.updated changed the schedule while this send was in flight: keep its deadline.
+      if ((schedule.updated ?? 0) > (event.payload.from ?? 0)) {
+        if (
+          (schedule.times !== null && schedule.sent >= schedule.times) ||
+          (schedule.until !== null && schedule.next > schedule.until)
+        ) {
+          schedule.next = null
+        }
+      } else {
+        schedule.next = event.payload.next
+      }
       return state
     }
     case 'schedule.takeover':
@@ -278,7 +300,8 @@ export function createSchedules(options: { store?: A2Store | undefined; schedule
     // This send went out and the next isn't armed here: an attempt before this one stopped short of it,
     // or an earlier deployment made the send while this one took over, and armed the next where only it
     // hears. Arm it now: under its name, arming it again adds nothing.
-    if (schedule && schedule.sent === n + 1 && schedule.next !== null) return arm('next', id, n + 1, schedule.next)
+    if (schedule && schedule.sent === n + 1 && schedule.next !== null)
+      return arm(schedule.updated !== undefined ? `next-${schedule.updated}` : 'next', id, n + 1, schedule.next)
     // Canceled, done, or a stale timer for a send already made.
     if (!schedule || schedule.next !== at || schedule.sent !== n) return
     if (Date.now() < at - EARLY_MS) return arm('hop', id, n, at)
@@ -321,8 +344,16 @@ export function createSchedules(options: { store?: A2Store | undefined; schedule
       return
     }
     const next = nextSend(schedule, n, at, Date.now())
-    await record({ type: 'schedule.fired', payload: { id, n, message: posted, next } }, 'fired', String(id), String(n))
-    if (next !== null) await arm('next', id, n + 1, next)
+    await record(
+      { type: 'schedule.fired', payload: { id, n, message: posted, next, ...(schedule.updated !== undefined ? { from: schedule.updated } : {}) } },
+      'fired',
+      String(id),
+      String(n),
+    )
+    const { state: after } = await session.state(schedulesReducer, { through: 'latest' })
+    const current = after.byId[id]
+    if (current && current.next !== null)
+      await arm(current.updated !== undefined ? `next-${current.updated}` : 'next', id, current.sent, current.next)
   }
 
   /**
@@ -391,7 +422,13 @@ export function createSchedules(options: { store?: A2Store | undefined; schedule
     const unarmed = Object.values(state.byId).filter((schedule) => (schedule.updated ?? schedule.id) > armed && schedule.next !== null)
     // Nothing new since the last instance armed them: a read, and no timers or writes.
     if (durable && unarmed.length === 0 && state.takeover!.armed != null) return
-    for (const schedule of unarmed) await arm(`takeover-${since}`, schedule.id, schedule.sent, schedule.next!)
+    for (const schedule of unarmed)
+      await arm(
+        schedule.updated !== undefined ? `takeover-${since}-${schedule.updated}` : `takeover-${since}`,
+        schedule.id,
+        schedule.sent,
+        schedule.next!,
+      )
     if (!durable) return
     await session.append({
       type: 'schedule.takeover.armed',
@@ -583,9 +620,17 @@ export function createSchedules(options: { store?: A2Store | undefined; schedule
       if (next > now + MAX_AHEAD_MS || (until !== null && until > now + MAX_AHEAD_MS))
         throw badRequest('a schedule reaches at most a year out: its next send and its stop')
 
+      const nextChanged = body.at !== undefined || body.in !== undefined || body.every !== undefined
       const [row] = await session.append({
         type: 'schedule.updated',
-        payload: { id, by: identity.author, every, until, times, next },
+        payload: {
+          id,
+          by: identity.author,
+          ...(body.every !== undefined ? { every: every! } : {}),
+          ...(body.until !== undefined ? { until } : {}),
+          ...(body.times !== undefined ? { times } : {}),
+          ...(nextChanged ? { next } : {}),
+        },
       })
       writes.reads.renames.landed()
       const { state: after } = await session.state(schedulesReducer)
