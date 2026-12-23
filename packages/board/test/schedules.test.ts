@@ -714,16 +714,18 @@ describe('scheduled messages', () => {
 
   it('enforce access and validation on schedule updates', async () => {
     const { julian, pi, root } = await setup()
-    const created = (await julian('POST', '/schedules', { re: root.id, text: 'ping', every: '30m' })).body.schedule
+    const repeating = (await julian('POST', '/schedules', { re: root.id, text: 'ping', every: '30m', until: new Date(T0 + HOUR).toISOString() })).body.schedule
+    const once = (await julian('POST', '/schedules', { re: root.id, text: 'once', in: '30m' })).body.schedule
     expect((await julian('POST', '/schedules/s999/update', { every: '10m' })).status).toBe(404)
-    expect((await julian('POST', `/schedules/${created.id}/update`, {})).status).toBe(400)
-    expect((await julian('POST', `/schedules/${created.id}/update`, { every: '10s' })).status).toBe(400)
-    expect((await julian('POST', `/schedules/${created.id}/update`, { in: '5m', at: new Date(T0 + HOUR).toISOString() })).status).toBe(400)
+    expect((await julian('POST', `/schedules/${repeating.id}/update`, {})).status).toBe(400)
+    expect((await julian('POST', `/schedules/${repeating.id}/update`, { every: '10s' })).status).toBe(400)
+    expect((await julian('POST', `/schedules/${repeating.id}/update`, { every: '2h' })).status).toBe(400)
+    expect((await julian('POST', `/schedules/${once.id}/update`, { every: '15m' })).status).toBe(400)
     // Channel manage may update another actor's schedule.
-    expect((await pi('POST', `/schedules/${created.id}/update`, { every: '15m' })).status).toBe(200)
+    expect((await pi('POST', `/schedules/${repeating.id}/update`, { every: '15m' })).status).toBe(200)
   })
 
-  it('preserve an update that lands while a send is in flight, merge disjoint concurrent updates, and re-arm across takeovers', async () => {
+  it('preserve an update that lands while a send is in flight and re-arm across takeovers', async () => {
     // 1. Interleave updateSchedule while an hourly send is paused inside middleware.
     const queue = fakeQueue()
     let releaseSend!: () => void
@@ -752,8 +754,7 @@ describe('scheduled messages', () => {
     vi.setSystemTime(T0 + HOUR)
     const firing = queue.fire()
     await entered
-    const updated = await julian('POST', `/schedules/${created.id}/update`, { every: '20m' })
-    expect(updated.status).toBe(200)
+    expect((await julian('POST', `/schedules/${created.id}/update`, { every: '20m' })).status).toBe(200)
     releaseSend!()
     await firing
     await settle()
@@ -766,15 +767,7 @@ describe('scheduled messages', () => {
     await settle()
     expect((await julian('GET', `/messages/${root.id}`)).body.replies).toHaveLength(2)
 
-    // 2. Disjoint concurrent updates ({ every: '15m' } and { times: 4 }) both survive.
-    const [u1, u2] = await Promise.all([
-      julian('POST', `/schedules/${created.id}/update`, { every: '15m' }),
-      julian('POST', `/schedules/${created.id}/update`, { times: 4 }),
-    ])
-    expect([u1.status, u2.status]).toEqual([200, 200])
-    expect((await julian('GET', '/schedules')).body.schedules[0]).toMatchObject({ every: 15 * MINUTE, times: 4 })
-
-    // 3. Second takeover on the same deployment after an earlier deployment updates the schedule uses a fresh timer name.
+    // 2. Second takeover on the same deployment after an earlier deployment updates the schedule uses a fresh timer name.
     const store = memory()
     const deploy = (id: string, q = fakeQueue()) => {
       vi.stubEnv('VERCEL_DEPLOYMENT_ID', id)
@@ -787,9 +780,7 @@ describe('scheduled messages', () => {
     const active1 = deploy('dpl_active')
     await active1.julian('GET', '/me')
     await vi.waitFor(() => expect(active1.queue.timers).toHaveLength(1))
-    // Previous deployment handles updateSchedule and drains its own arming consumer.
     expect((await prev.julian('POST', `/schedules/${s.id}/update`, { every: '20m' })).status).toBe(200)
-    // Fresh instance on the active deployment takes over again and must arm a distinct replacement timer.
     const active2 = deploy('dpl_active', active1.queue)
     await active2.julian('GET', '/me')
     await vi.waitFor(() => expect(active1.queue.timers).toHaveLength(2))

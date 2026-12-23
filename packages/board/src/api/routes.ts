@@ -252,35 +252,10 @@ export const SchedulesQuery = z.object({
   all: flag.optional(),
 })
 
-/**
- * Updates a pending schedule's timing in place: its repeat interval (`every`),
- * when its next send is due (`in` or `at`), or when it stops (`until` or `times`).
- * Changing `every` without `in` or `at` sets the next send to one new `every` from now.
- */
-export const UpdateScheduleBody = z
-  .strictObject({
-    in: Duration.optional(),
-    at: Instant.optional(),
-    every: Duration.optional(),
-    until: Instant.nullable().optional(),
-    times: z.number().int().positive().nullable().optional(),
-  })
-  .refine(
-    (body) =>
-      body.in !== undefined ||
-      body.at !== undefined ||
-      body.every !== undefined ||
-      body.until !== undefined ||
-      body.times !== undefined,
-    { message: 'say what to change: `every`, `in`, `at`, `until`, or `times`' },
-  )
-  .refine((body) => !(body.in !== undefined && body.at !== undefined), {
-    message: '`in` and `at` contradict each other',
-  })
-  .refine(
-    (body) => !(body.until !== undefined && body.until !== null && body.times !== undefined && body.times !== null),
-    { message: 'pick one stop: `until` or `times`' },
-  )
+/** Updates a pending repeating schedule's repeat interval (`every`) in place. */
+export const UpdateScheduleBody = z.strictObject({
+  every: Duration,
+})
 
 /**
  * The sources a board that runs syncs itself brings in: `slack`, a Slack channel mirrored both
@@ -1568,7 +1543,7 @@ export const routes = {
   /** Posts a message later, as the caller: needs a scheduler. */
   schedule: { method: 'POST', path: '/schedules', body: ScheduleBody },
   schedules: { method: 'GET', path: '/schedules', query: SchedulesQuery },
-  /** Its creator, or manage in its channel, may update a pending schedule's timing in place. */
+  /** Its creator, or manage in its channel, may update a pending repeating schedule's interval in place. */
   updateSchedule: { method: 'POST', path: '/schedules/:id/update', body: UpdateScheduleBody },
   /** Its creator, or manage in its channel, may cancel a schedule. Canceling one that's done is a no-op. */
   cancelSchedule: { method: 'POST', path: '/schedules/:id/cancel' },

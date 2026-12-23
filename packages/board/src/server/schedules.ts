@@ -120,22 +120,8 @@ export function foldSchedules(state: SchedulesState, event: ScheduleEvent): Sche
     case 'schedule.updated': {
       const schedule = state.byId[event.payload.id]
       if (!schedule || schedule.next === null) return state
-      if (event.payload.every !== undefined) schedule.every = event.payload.every
-      if (event.payload.until !== undefined) {
-        schedule.until = event.payload.until
-        if (event.payload.until !== null) schedule.times = null
-      }
-      if (event.payload.times !== undefined) {
-        schedule.times = event.payload.times
-        if (event.payload.times !== null) schedule.until = null
-      }
-      if (event.payload.next !== undefined) schedule.next = event.payload.next
-      if (
-        (schedule.times !== null && schedule.sent >= schedule.times) ||
-        (schedule.until !== null && schedule.next > schedule.until)
-      ) {
-        schedule.next = null
-      }
+      schedule.every = event.payload.every
+      schedule.next = event.payload.next
       schedule.updated = event.index
       return state
     }
@@ -144,14 +130,9 @@ export function foldSchedules(state: SchedulesState, event: ScheduleEvent): Sche
       if (!schedule || schedule.next === null || schedule.sent !== event.payload.n) return state
       schedule.sent++
       schedule.last = event.payload.message
-      // A concurrent schedule.updated changed the schedule while this send was in flight: keep its deadline.
+      // A concurrent schedule.updated moved next while this send was in flight: keep its deadline unless times is reached.
       if ((schedule.updated ?? 0) > (event.payload.from ?? 0)) {
-        if (
-          (schedule.times !== null && schedule.sent >= schedule.times) ||
-          (schedule.until !== null && schedule.next > schedule.until)
-        ) {
-          schedule.next = null
-        }
+        if (schedule.times !== null && schedule.sent >= schedule.times) schedule.next = null
       } else {
         schedule.next = event.payload.next
       }
@@ -578,8 +559,8 @@ export function createSchedules(options: { store?: A2Store | undefined; schedule
     },
 
     /**
-     * Atomically updates a pending schedule's timing in place: its creator while
-     * they can post there, or `manage` in its channel. Ended schedules return 409.
+     * Atomically updates a pending repeating schedule's interval (`every`) in place:
+     * its creator while they can post there, or `manage` in its channel. Ended schedules return 409.
      */
     async update(identity: Identity, id: number, body: UpdateScheduleBodyOutput): Promise<{ schedule: ScheduleView }> {
       if (!writes) throw new Error('schedules used before the board bound them')
@@ -590,47 +571,18 @@ export function createSchedules(options: { store?: A2Store | undefined; schedule
       const [schedule] = await placed([state.byId[id]])
       if (!createdBy(schedule!, identity)) authorize(identity.principal.access, 'manage', schedule!.channel, missing)
       if (schedule!.next === null) throw new HttpError(409, 'schedule_ended', 'this schedule is already done or canceled')
+      if (schedule!.every === null) throw badRequest('only repeating schedules have an `every` interval to update')
 
-      const now = Date.now()
-      const every = body.every !== undefined ? duration(body.every) : schedule!.every
-      if (every !== null && every < MIN_EVERY_MS) throw badRequest('`every` is at least 1m')
-      if (every !== null && every > MAX_AHEAD_MS) throw badRequest('`every` is at most a year')
-      const until =
-        body.until !== undefined
-          ? body.until === null ? null : Date.parse(body.until)
-          : body.times !== undefined && body.times !== null ? null : schedule!.until
-      const times =
-        body.times !== undefined
-          ? body.times
-          : body.until !== undefined && body.until !== null ? null : schedule!.times
-      if (every === null && (until !== null || times !== null))
-        throw badRequest('`until` and `times` stop a repeat: add `every`')
-      if (times !== null && times <= schedule!.sent)
-        throw badRequest(`\`times\` must be greater than sends already posted (${schedule!.sent})`)
-      const next =
-        body.at !== undefined
-          ? Date.parse(body.at)
-          : body.in !== undefined
-            ? now + duration(body.in)
-            : body.every !== undefined
-              ? now + every!
-              : schedule!.next
-      if (next < now - 60_000) throw badRequest('`at` is in the past')
-      if (until !== null && until < next) throw badRequest('the schedule stops before its next send')
-      if (next > now + MAX_AHEAD_MS || (until !== null && until > now + MAX_AHEAD_MS))
-        throw badRequest('a schedule reaches at most a year out: its next send and its stop')
+      const every = duration(body.every)
+      if (every < MIN_EVERY_MS) throw badRequest('`every` is at least 1m')
+      if (every > MAX_AHEAD_MS) throw badRequest('`every` is at most a year')
+      const next = Date.now() + every
+      if (schedule!.until !== null && next > schedule!.until)
+        throw badRequest('the schedule stops before its next send')
 
-      const nextChanged = body.at !== undefined || body.in !== undefined || body.every !== undefined
       const [row] = await session.append({
         type: 'schedule.updated',
-        payload: {
-          id,
-          by: identity.author,
-          ...(body.every !== undefined ? { every: every! } : {}),
-          ...(body.until !== undefined ? { until } : {}),
-          ...(body.times !== undefined ? { times } : {}),
-          ...(nextChanged ? { next } : {}),
-        },
+        payload: { id, by: identity.author, every, next },
       })
       writes.reads.renames.landed()
       const { state: after } = await session.state(schedulesReducer)
