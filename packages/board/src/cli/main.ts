@@ -2282,8 +2282,8 @@ async function run(command: string | undefined, args: string[]): Promise<number>
             if (error instanceof BoardError && [401, 403, 404, 501].includes(error.status)) return null
             throw error
           })
-          io.error(`${formatAudience(channel, repo, grants, `${named()} grants explain ${channel} --user <email>`)}\n\n`)
-          if (!/^y(es)?$/i.test((await ask(`share ${repo}'s pull requests with them? [y/N] `)).trim())) return out('not synced'), 1
+          io.error(`${terminalText(formatAudience(channel, repo, grants, `${named()} grants explain ${channel} --user <email>`))}\n\n`)
+          if (!/^y(es)?$/i.test((await ask(terminalText(`share ${repo}'s pull requests with them? [y/N] `))).trim())) return out('not synced'), 1
         }
         const made = await board
           .createSync(

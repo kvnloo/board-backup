@@ -144,3 +144,14 @@ it('says what to do when the person has no GitHub login linked', async () => {
   expect(failure.hint).toContain('Link your GitHub login under Authentication in your Vercel account settings')
   expect(failure.hint).toContain('Or ask someone with write on acme/web to run it')
 })
+
+it("shows a grant's control characters in the prompt as text, never as the terminal's own", async () => {
+  atTerminal(true)
+  const { run } = await cli()
+  await run('channels', 'create', 'prs')
+  expect((await run('grants', 'create', '--github', 'acme/web', '--git-branch', 'main\u001b[2J\u001b]52;c;eA==\u0007', '--can', 'prs=read')).code).toBe(0)
+  terminal.answers = ['n']
+  const asked = await run('sync', 'prs', 'github/vercel:acme/web')
+  expect(asked.stderr).toContain('--git-branch main')
+  expect([...asked.stderr, ...terminal.asked.join('')].filter((char) => /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/.test(char))).toEqual([])
+})
