@@ -1291,6 +1291,21 @@ describe('cli', () => {
     expect((await vb(['--mentions', 'read', 'update'])).stderr).not.toContain('is gone')
   }, 30_000)
 
+  it('says how to pass what -m, --message, --set, and --board are guesses at', async () => {
+    for (const option of ['-m', '--message']) {
+      const reply = await vb(['reply', '12', option, 'on it'])
+      expect(reply).toMatchObject({ code: 2, stdout: '', stderr: expect.stringContaining(`error: Unknown option ${option} for vb reply. Its text is an argument, in quotes.\n`) })
+      expect(reply.stderr).toContain("vb reply <ID> <TEXT>")
+      // Not the way out for text that starts with -, which would post "on it -m".
+      expect(reply.stderr).not.toContain(` -- ${option}`)
+    }
+    expect((await vb(['post', 'dev', '-m', 'on it'])).stderr).toContain("vb post <CHANNEL> <TEXT>")
+    const label = await vb(['label', '12', '--set', 'state=done'])
+    expect(label).toMatchObject({ code: 2, stderr: expect.stringContaining('error: Unknown option --set for vb label. Its labels are arguments.\n') })
+    expect(label.stderr).toContain("vb label <ID> <LABEL>")
+    expect(await vb(['read', 'dev', '--board', 'design'])).toMatchObject({ code: 2, stderr: expect.stringContaining('error: Unknown option --board for vb read. Did you mean --name?\n') })
+  }, 30_000)
+
   it('names the whole argument an unknown option is in, when it holds several words', async () => {
     // A shell variable that wasn't split: --as is real, but the argument it starts isn't an option.
     const joined = await vb(['read', 'dev', '--as x --scope acme'])

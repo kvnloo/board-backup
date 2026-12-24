@@ -363,6 +363,19 @@ function renamedOption(name: string, word: string | undefined, argv: string[]): 
   return usage(`--${name} is --file now.`, { reason: 'unknown_option', next: [{ instruction: 'Run it with --file', argv: [...cli(), ...again] }] })
 }
 
+/** An option other CLIs have for what `word` takes another way: a commit's `-m`, `--board`, `--set`. */
+function usualOption(option: string, word: string | undefined): Failed | undefined {
+  const unknown = (instead: string, next: Recovery) =>
+    usage(`Unknown option ${option} for ${named()} ${word}. ${instead}`, { reason: 'unknown_option', next: [next, { instruction: 'See all options', argv: [...cli(), word!, '--help'] }] })
+  if ((option === '-m' || option === '--message') && word !== undefined && TEXT.has(word)) {
+    const to = word === 'reply' || word === 'edit' ? '<ID>' : '<CHANNEL>'
+    return unknown('Its text is an argument, in quotes.', { instruction: 'Pass the text after what it goes to', argv: [...cli(), word, to, '<TEXT>'] })
+  }
+  if (option === '--set' && word === 'label') return unknown('Its labels are arguments.', { instruction: 'Pass each as key=value', argv: [...cli(), 'label', '<ID>', '<LABEL>'] })
+  if (option === '--board' && word !== undefined && optionsOf(word).includes('name')) return unknown('Did you mean --name?', { instruction: "Name one of the team's boards with --name, or a board's URL with --url" })
+  return undefined
+}
+
 /** An option `word` doesn't take: what to do instead, where there's something better to say than that. */
 function foreignOption(name: string, word: string): Failed {
   const renamed = renamedOption(name, word, typed)
@@ -394,6 +407,8 @@ function parseFailure(error: Error & { code?: string }, argv: string[], word: st
     const spaced = token === undefined ? undefined : options.find((arg) => /\s/.test(arg) && (token.startsWith('--') ? arg === token : arg.startsWith(token)))
     const renamed = !spaced && option.startsWith('--') ? renamedOption(option.slice(2), word, argv) : undefined
     if (renamed) return renamed
+    const usual = spaced ? undefined : usualOption(option, word)
+    if (usual) return usual
     const guess = !spaced && option.startsWith('--') ? closest(option.slice(2), optionsOf(word)) : undefined
     const next: Recovery[] = [{ instruction: 'See all options', argv: [...cli(), ...(word ? [word] : []), '--help'] }]
     const unknown = spaced ?? option
@@ -2971,7 +2986,7 @@ const THREAD_COMMANDS: Record<string, string[]> = {
   read: [],
   edit: ['<TEXT>'],
   react: ['<EMOJI>'],
-  label: ['<KEY=VALUE>'],
+  label: ['<LABEL>'],
   delete: [],
 }
 
@@ -3458,8 +3473,8 @@ const OTHER_NAMES: Record<string, OtherName> = {
   upload: { instruction: 'Attach a file to a post', argv: ['post', '<TARGET>', '<TEXT>', '--attach', '<FILE>'] },
   claim: { instruction: 'Hold a task with tasks claim', argv: ['tasks', 'claim', '<ID>'] },
   assign: { instruction: "Keep a task for one of its owner's profiles", argv: ['tasks', 'assign', '<ID>', '<PROFILE>'] },
-  tag: { instruction: 'Set labels on a message', argv: ['label', '<ID>', '<KEY=VALUE>'] },
-  labels: { instruction: 'Set labels on a message', argv: ['label', '<ID>', '<KEY=VALUE>'] },
+  tag: { instruction: 'Set labels on a message', argv: ['label', '<ID>', '<LABEL>'] },
+  labels: { instruction: 'Set labels on a message', argv: ['label', '<ID>', '<LABEL>'] },
   mentions: {
     instruction: 'Mentions are a filter on read and wait',
     argv: ['read', '--mentions'],
