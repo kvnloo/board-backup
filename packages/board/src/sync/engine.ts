@@ -45,9 +45,18 @@ export type SyncHost = {
 
 /**
  * The actors sync renders with: who each is, and who this sync is on its board (`principal`), whose
- * platform users it may mention natively. Null when the board didn't say.
+ * platform users it may mention natively. Null when the board didn't say. `accounts` and `owners`
+ * are looked up per mention, so they're gathered once: a message can hold hundreds of mentions, and
+ * a board thousands of actors.
  */
-type Actors = { byId: Record<string, Actor & { verified?: true }>; principal: string | null }
+type Actors = {
+  byId: Record<string, Actor & { verified?: true }>
+  principal: string | null
+  /** The platform users this sync says a person is, by the person's ID. */
+  accounts: Map<string, Actor[]>
+  /** What to call a principal by, from an actor that writes for it. */
+  owners: Map<string, string>
+}
 
 /** `files`: a message with files may have no text. */
 const clampText = (raw: string, files = false) => {
@@ -294,7 +303,18 @@ export function createSyncEngine(entries: Record<string, SyncProvider>) {
     const said = named.flatMap((message) => [message.by.actor, ...extractMentions(message.text).flatMap((token) => (token.kind === 'actor' ? [token.actor] : []))])
     const under = [...new Set(said)].filter((id) => !byId[id] && actorAbove(id) !== null)
     for (let at = 0; at < under.length; at += ACTORS_BY_ID_MAX) keep((await call('actors', { id: under.slice(at, at + ACTORS_BY_ID_MAX) })).actors)
-    return { byId, principal: await me }
+    const principal = await me
+    const accounts: Actors['accounts'] = new Map()
+    const owners: Actors['owners'] = new Map()
+    for (const actor of Object.values(byId)) {
+      const of = actorParts(actor.id).principal
+      if (actor.via && !owners.has(of)) owners.set(of, actor.via.name)
+      if (!actor.person || accountOf(actor.id, principal) === null) continue
+      const known = accounts.get(actor.person)
+      if (known) known.push(actor)
+      else accounts.set(actor.person, [actor])
+    }
+    return { byId, principal, accounts, owners }
   }
 
   // --- channels ---------------------------------------------------------------
@@ -942,7 +962,7 @@ export function createSyncEngine(entries: Record<string, SyncProvider>) {
     const { principal, profile } = actorParts(id)
     if (profile !== null && platformProfile(profile) !== null) return handle
     // Someone only their agents have written for is named by them.
-    const owner = () => actors.byId[principal]?.handle ?? Object.values(actors.byId).find((actor) => actor.via && actorParts(actor.id).principal === principal)?.via?.name ?? null
+    const owner = () => actors.byId[principal]?.handle ?? actors.owners.get(principal) ?? null
     if (profile === null) return handle ?? owner()
     const shown = profileShownName(profile)
     if (handle !== null) return handle.toLowerCase().endsWith(`/${profile.toLowerCase()}`) ? handle.slice(0, handle.length - (profile.length - shown.length)) : handle
@@ -972,14 +992,20 @@ export function createSyncEngine(entries: Record<string, SyncProvider>) {
   }
 
   /**
-   * Whose ID an actor is on entry `key`'s platform, when it's one of that entry's users: this sync's
-   * own profile of them (`<principal>+<key>:…`), or one named under the key alone, as the board's
-   * own sync names its users and as Vercel's board named imports before profiles. Null for anyone
-   * else: a platform user another sync speaks for is that sync's word.
+   * The `<key>:…` ID an actor has as a platform user of the sync `own`: that sync's profile of them
+   * (`<principal>+<key>:…`), or one named under the key alone, as the board's own sync names its
+   * users and as Vercel's board named imports before profiles. Null for a profile of anyone else's:
+   * a platform user another sync speaks for is that sync's word.
    */
-  function userOf(key: string, actor: string, actors: Actors): string | null {
+  function accountOf(actor: string, own: string | null): string | null {
     const { principal, profile } = actorParts(actor)
-    const id = profile === null ? actor : platformProfile(profile) !== null && principal === actors.principal ? profile : null
+    if (profile === null) return actor
+    return platformProfile(profile) !== null && principal === own ? profile : null
+  }
+
+  /** Whose ID an actor is on entry `key`'s platform, when it's one of that entry's users. */
+  function userOf(key: string, actor: string, actors: Actors): string | null {
+    const id = accountOf(actor, actors.principal)
     return id?.startsWith(`${key}:`) ? id.slice(key.length + 1) : null
   }
 
@@ -989,7 +1015,7 @@ export function createSyncEngine(entries: Record<string, SyncProvider>) {
    * anyone else, a person only another sync's word links included.
    */
   function nativeMention(key: string, actor: string, actors: Actors): string | null {
-    const account = [actors.byId[actor], ...Object.values(actors.byId).filter(({ person }) => person === actor)].find((one) => one && userOf(key, one.id, actors) !== null)
+    const account = [actors.byId[actor], ...(actors.accounts.get(actor) ?? [])].find((one) => one && userOf(key, one.id, actors) !== null)
     if (!account) return null
     const platform = platformOf(key)
     return platform.mention({ ...account, id: `${platform.platform}:${userOf(key, account.id, actors)}` })
