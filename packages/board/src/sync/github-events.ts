@@ -2,7 +2,8 @@
 // nothing asked of GitHub. `github()` reads PRs, reviews, issues, and CI with it, and
 // `githubEvents` is the whole of it for `connector()`.
 import { slug, tagOf } from './tags.ts'
-import { replaceMentions } from '../contract/mentions.ts'
+import { extractMentions, replaceMentions } from '../contract/mentions.ts'
+import { MESSAGE_TEXT_MAX, toStorable } from '../contract/schemas.ts'
 import type { ExternalAuthor, ExternalEvent } from '../contract/external.ts'
 import type { ConnectDelivery } from './connect.ts'
 
@@ -289,14 +290,16 @@ export function itemLifecycle(name: string, body: Record<string, unknown>): { li
  */
 function commentedOn(subject: Subject & { number: number }, pull: boolean, repo: string): Lifecycle {
   const merged = subject.merged ?? Boolean(subject.merged_at ?? subject.pull_request?.merged_at)
-  // A comment's issue says no `draft`, so what it says of where a PR stands only starts a root: it never moves one.
+  // A comment's issue says no `draft`, so one that isn't closed only starts a root: it never moves one. A closed one says
+  // all there is to say, and moves the root by a clock of its own, so a close whose event was lost still lands.
   const state = subject.state === 'closed' ? (pull && merged ? 'merged' : 'closed') : pull && subject.draft ? 'draft' : 'open'
+  const closed = subject.state === 'closed' ? subject.updated_at : undefined
   return {
     type: pull ? 'pr.commented' : 'issue.commented',
     title: `${pull ? 'PR' : 'Issue'} #${subject.number}: ${subject.title ?? ''}`.trim(),
     url: subject.html_url ?? `https://github.com/${repo}/${pull ? 'pull' : 'issues'}/${subject.number}`,
-    labels: { ...tagsOf(subject), [pull ? 'pr' : 'issue']: `${repo}#${subject.number}` },
-    defaults: { state },
+    labels: { ...tagsOf(subject), [pull ? 'pr' : 'issue']: `${repo}#${subject.number}`, ...(closed ? { state } : {}) },
+    ...(closed ? { part: { name: 'state', updated: closed, keys: ['state'] } } : { defaults: { state } }),
     unset: [],
     owns: ownedBy(subject),
     // It doesn't carry all of the PR (a comment's issue has no draft and no head), so it moves no clock: an older
@@ -312,9 +315,18 @@ function commentedOn(subject: Subject & { number: number }, pull: boolean, repo:
  * broken by a word joiner after its `@`, so it reads the same and mentions no one. Anyone who can
  * write on a repo, or open a PR on a public one, writes this text: none of it is a board user's word,
  * and a mention would put it in an agent's inbox and wake it. Code is left as written, since no
- * mention counts in it.
+ * mention counts in it, unless that can't be relied on: breaking one mention can leave another that
+ * was inside it, and a text cut to fit a message can lose the end of its code. Every `@` is broken then.
  */
-export const inert = (text: string): string => replaceMentions(text, (_token, written) => `@\u2060${written.slice(1)}`)
+export function inert(written: string): string {
+  // As the board stores it: what that drops from between an `@` and a name would join them after this.
+  const text = toStorable(written)
+  const broken = replaceMentions(text, (_token, mention) => `@\u2060${mention.slice(1)}`)
+  return broken.length <= INERT_WHOLE_MAX && extractMentions(broken).length === 0 ? broken : text.replaceAll('@', '@\u2060')
+}
+
+/** The longest text that's never cut when it lands, with room for the link a root's title has under it. */
+const INERT_WHOLE_MAX = MESSAGE_TEXT_MAX - 1000
 
 /** An event with the text GitHub gave it made inert: its title, its reply, and its message's text. */
 function inertEvent(event: ExternalEvent): ExternalEvent {

@@ -232,6 +232,8 @@ export const ExternalEvent = z.discriminatedUnion('kind', [
      * Something on the thread with a time of its own, as a review is: the root's labels under `keys`
      * go by its time, kept in the root's `updated.<name>` label, and not by `updated`. So a review
      * that came late still says its verdict when no newer review did, however the PR changed since.
+     * On a `partial` event it's something every whole event says too, as a comment on a closed PR says its
+     * `state`: it goes by `updated` as well, and a whole event older than `updated.<name>` leaves the label.
      */
     part: z
       .object({

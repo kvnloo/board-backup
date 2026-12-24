@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, expect, it, vi } from 'vitest'
+import { extractMentions } from '../src/contract/mentions.ts'
 import { connector, githubEvents } from '../src/sync/connect.ts'
 import { into, type SyncFn } from '../src/sync/fn.ts'
 import { BOARD_URL, caller, personToken, PROJECT_ID, testBoard, testKeys, triggerToken, VERCEL_ISS } from './harness.ts'
@@ -757,4 +758,75 @@ it('takes an event about no PR or issue, and one whose body it cannot read, and 
   await forward('pull_request', opened)
   await landed(1)
   expect(await read()).toHaveLength(1)
+})
+
+it.each([
+  ['a mention inside another', (me: string) => `hey @[x:@[${me}] look`],
+  ['a handle inside an exact mention', () => '@[(@some-team/some-agent'],
+  ['a mention in code whose end is cut off', (me: string) => `\`\`\`\n@[${me}]\n${'x'.repeat(12_000)}\n\`\`\``],
+  ['a mention a character the board drops hides', (me: string) => `@\u0000[${me}] look`],
+])('lands a comment that mentions no one: %s', async (_, body) => {
+  const { forward, landed, call } = await setup()
+  const me = (await call('GET', '/me')).body.actor as string
+  await forward('pull_request', opened)
+  await forward('issue_comment', commented(501, body(me)))
+  const [, comment] = await landed(2)
+  expect(extractMentions(comment!.text)).toEqual([])
+  const { items } = (await call('GET', '/me/inbox')).body as { items: { reasons: string[] }[] }
+  expect(items.filter((item) => item.reasons.includes('mention'))).toEqual([])
+})
+
+it("closes a PR whose close never came when a later comment says it's merged, and an older event leaves it", async () => {
+  const { forward, landed, read } = await setup()
+  const state = async () => (await read())[0]!.labels.state
+  const merged = prAsIssue({ state: 'closed', pull_request: { merged_at: at(20) }, updated_at: at(30) })
+  await forward('pull_request', { ...opened, pull_request: pr({ updated_at: at(0) }) })
+  await landed(1)
+  await forward('issue_comment', commented(501, 'Nice.', { issue: merged }))
+  await landed(2)
+  expect(await state()).toBe('merged')
+  // Labeled at :05, before the merge, and it comes last.
+  await forward('pull_request', { action: 'labeled', pull_request: pr({ labels: [{ name: 'perf' }], updated_at: at(5) }), repository: web, sender: ada })
+  await forward('issue_comment', commented(502, 'Shipped.', { issue: { ...merged, updated_at: at(31) } }))
+  await landed(3)
+  expect(await state()).toBe('merged')
+  // A newer event still moves it, and then a comment from before that one doesn't.
+  await forward('pull_request', { action: 'reopened', pull_request: pr({ updated_at: at(40) }), repository: web, sender: ada })
+  await landed(4)
+  expect(await state()).toBe('open')
+  await forward('issue_comment', commented(503, 'Late.', { issue: { ...merged, updated_at: at(35) } }))
+  await landed(5)
+  expect(await state()).toBe('open')
+})
+
+it("keeps a merged PR merged when a comment opened its thread and an older event comes after", async () => {
+  const { forward, landed, read } = await setup()
+  await forward('issue_comment', commented(501, 'Nice.', { issue: prAsIssue({ state: 'closed', pull_request: { merged_at: at(20) }, updated_at: at(30) }) }))
+  await landed(2)
+  await forward('pull_request', { action: 'labeled', pull_request: pr({ updated_at: at(5) }), repository: web, sender: ada })
+  await forward('issue_comment', commented(502, 'Again.', { issue: prAsIssue({ updated_at: at(6) }) }))
+  await landed(3)
+  expect((await read())[0]!.labels.state).toBe('merged')
+})
+
+it.each(['before', 'after'])("keeps no CI failure of a commit the PR was past before its push came, when the failure comes %s that push", async (when) => {
+  const { forward, landed, read } = await setup()
+  const [A, B, C] = ['a'.repeat(40), 'b'.repeat(40), 'c'.repeat(40)]
+  const pushed = (sha: string, minute: number) => ({ action: 'synchronize', pull_request: pr({ head: { sha }, updated_at: at(minute) }), repository: web, sender: ada })
+  const failed = {
+    action: 'completed', repository: web, sender: ada,
+    workflow_run: { name: 'check', path: '.github/workflows/check.yml', conclusion: 'failure', head_sha: B, html_url: 'https://github.com/acme/web/actions/runs/1', pull_requests: [{ number: 7, head: { sha: B } }] },
+  }
+  await forward('pull_request', { ...opened, pull_request: pr({ head: { sha: A }, updated_at: at(0) }) })
+  await landed(1)
+  // Pushed B at :10 and C at :20, and C's push came first.
+  await forward('pull_request', pushed(C, 20))
+  await vi.waitFor(async () => expect((await read())[0]!.labels.head).toBe(C))
+  if (when === 'before') await forward('workflow_run', failed)
+  await forward('pull_request', pushed(B, 10))
+  if (when === 'after') await forward('workflow_run', failed)
+  await forward('issue_comment', commented(501, 'Done?'))
+  await landed(3)
+  const { labels } = (await read())[0]!
+  expect([labels.head, Object.keys(labels).filter((key) => key.startsWith('ci.'))]).toEqual([C, []])
 })

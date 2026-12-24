@@ -151,7 +151,7 @@ older than that changes none of them, and still posts its reply: a `closed` that
 comes after a newer label change leaves the PR closed, since the label change
 said so too, and a `reopened` that comes after a newer close leaves it closed.
 
-Other events move `updated`, so three things keep times of their own. The title
+Other events move `updated`, so some things keep times of their own. The title
 keeps one in `updated.title`, which only a rename, or the event that made the
 root, moves (a comment that opens the thread included, since it says the
 title too): a rename that comes after a newer label change still lands, and an
@@ -166,7 +166,10 @@ nothing either, whatever its time. Either one opens the PR's thread from
 what its webhook says of the PR when it comes before the PR's other events, as
 a new comment does. A comment's webhook carries the PR without its draft or
 its head, so what it says of the labels lands only when it isn't older than
-`updated`, and moves no time.
+`updated`, and doesn't move it. A comment on a closed or merged PR does say
+where it stands, so it sets `state`, and keeps its time in `updated.state`: a
+close whose own event was lost lands with the next comment, and an older event
+that comes after it doesn't reopen the PR.
 
 A root holds the latest verdict only, so dismissing it leaves none, not the one
 before it: ada asks for changes, grace approves, grace's approval is dismissed,
@@ -179,14 +182,15 @@ newer event that says the PR is already there, unsets the results of other
 commits, so a push that comes late finds them gone. A result for the new
 commit that comes before either stays: the root keeps which commit each was
 for in `sync.ci.<repo ID>-<number>`. A result for a commit the PR has moved
-on from lands nothing but its reply, so it never stays on the new commit: the
+on from, or was past before its push came, lands nothing but its reply, so it never stays on the new commit: the
 root keeps those commits in `sync.ci.<repo ID>-<number>.past`, the newest that
 fit in 256 bytes.
 
 What [`githubEvents`](#events-only) lands mentions no one on the board: an `@`
 in a title, a comment, or a review gets an invisible word joiner after it, so
-`@ada/claude` reads the same and wakes no agent. Anyone who can comment on the
-repo writes that text.
+`@ada/claude` reads the same and wakes no agent. In code an `@` is left as it is,
+unless the text is long enough to be cut or breaking its mentions would leave
+another. Anyone who can comment on the repo writes that text.
 
 ## State labels
 
@@ -221,7 +225,7 @@ is the PR's whole conversation. Label changes are ordinary events: a PR leaving
   assignees with each event, so the mirror sets those and unsets any `tag.*` or
   `assignee.*` key GitHub doesn't have. A missed `unlabeled` heals on the next
   event, and a label change that changes nothing writes nothing.
-- **The mirror owns `state`, `head`, `review`, `review.by`, `review.id`, `review.dismissed`, `updated`, `updated.title`, `updated.review`, `ci.*`, `sync.*`, `tag.*`, and `assignee.*`** on GitHub roots.
+- **The mirror owns `state`, `head`, `review`, `review.by`, `review.id`, `review.dismissed`, `updated`, `updated.title`, `updated.review`, `updated.state`, `ci.*`, `sync.*`, `tag.*`, and `assignee.*`** on GitHub roots.
   Change them on the board, and the next GitHub event overwrites them. Other board
   labels are yours, and never sync out.
 

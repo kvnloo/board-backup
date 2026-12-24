@@ -991,11 +991,14 @@ export function createSyncEngine(entries: Record<string, SyncProvider>) {
           const partFresh = event.part ? partApplies(event.part, root?.labels ?? {}) : true
           const current = (key: string) => {
             if (key === 'updated.title') return titleFresh
-            if (!event.part) return fresh
+            // A label can go by a clock of its own too (`updated.<label>`), which an event that says only part of the thread left.
+            const whole = fresh && newer(event.updated, root?.labels[`updated.${key}`])
+            if (!event.part) return whole
             const { name, keys } = event.part
             // That a part was taken back is kept however late it came, so the part itself never lands after it.
             if (key === `${name}.dismissed`) return true
-            return keys.includes(key) || key === `updated.${name}` || key === `${name}.id` ? partFresh : fresh
+            // A part of what every event says, as where a PR stands is, is also as old as the newest of those.
+            return keys.includes(key) || key === `updated.${name}` || key === `${name}.id` ? partFresh && (!event.partial || fresh) : whole
           }
           // A part taken back takes its ID with it.
           const unsets = event.part?.dismissed ? [...event.unset, `${event.part.name}.id`] : event.unset
@@ -1034,6 +1037,10 @@ export function createSyncEngine(entries: Record<string, SyncProvider>) {
                   past = past.split(' ').filter((held) => held !== '' && held !== value).join(' ')
                   const was = root.labels[versionKey]
                   if (was !== undefined && was !== value) past = withId(past, was) ?? past
+                } else if (root.labels[versionKey] !== undefined && root.labels[versionKey] !== value) {
+                  // An older event came late: its version was past before the board heard of it, with whatever it wrote.
+                  for (const key of Object.keys(root.labels)) if (under(key) && !(key in desired) && held.get(suffix(key)) === value && !unset.includes(key)) unset.push(key)
+                  past = withId(past, value) ?? past
                 }
               } else if (holdsId(pastNow, value)) {
                 // What a version the thread has moved on from wrote came late: it neither sets nor takes off anything.
