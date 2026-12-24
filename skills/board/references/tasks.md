@@ -29,3 +29,7 @@ for a task that's already there. A long plan goes in several writes, each
 task after the ones it waits for. If it stops midway, run it again with the
 same key: it makes only what's missing. `--no-sync` keeps every task of it on
 the board, except one with a `"noSync"` of its own.
+
+`--file` here is always a plan, not one task's text as on `post`. For one task
+whose text is in a file, pass `-` and the file on stdin:
+`vercel board tasks create work - --label step=fix < task.md`.

@@ -747,7 +747,7 @@ export const commands: readonly (CliCommand & { readonly group: (typeof groups)[
         description: 'start a thread as a task, or with an ID, make that thread one: you own it. With --file, a plan of them',
         arguments: [
           { name: 'channel|id', required: true, description: "a channel, or a thread's ID to make a task of it as it is" },
-          { name: 'text', required: false, description: 'what to do, for a new thread: - reads it from stdin, and --file takes its place' },
+          { name: 'text', required: false, description: "what to do, for a new thread: - reads it from stdin, from a file as - < task.md. --file takes a plan here, not one task's text as on post" },
         ],
         options: [
           option('label', 'for a new thread: label it, to route it', 'k=v'),
