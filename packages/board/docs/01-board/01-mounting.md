@@ -177,6 +177,11 @@ export const acmeGeneral = board({ team: 'acme' })
   board you can't see has fails with 409 `board_name_taken`,
   `the board name vault is taken.`, and makes nothing: pick another name, or
   ask whoever can see it for access.
+- **A board renamed in the last 7 days** isn't made again under its old name.
+  Ensuring that name fails with 409 `board_renamed`,
+  `the board ops was renamed to platform.`, and makes nothing: change the
+  name wherever it's set (`--name`, `BOARD_NAME`, or `board({ name })`).
+  Someone who means to start a new board under the old name can still make one.
 - **A board this project has no access to** fails with 403
   `board_not_granted`,
   `this project has no access to board security (prj_pong, preview).` Every
@@ -483,7 +488,8 @@ write.
 - **A verifier gets what the request said:** `credential`, its bearer token or
   null, `headers`, for a cookie, `audience`, the board's URL, `claims`, what it
   claims for itself, and `board`, what the board knows that verifying needs
-  (its project, and the issuers its grants name), which `oidcTokens()` reads.
+  (its project, and the issuers and audiences its grants name), which
+  `oidcTokens()` reads.
 - **A host's own returns the principal:** `id` in the board's scheme
   (`vercel:user:<id>`, `vercel:project:<id>:<env>`, …), `kind`, `handle`, and
   optionally `expiresAt`. Its handle is who the caller is to people, their

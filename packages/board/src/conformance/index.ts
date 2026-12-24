@@ -4,6 +4,7 @@ import { INBOX_EVENT_ID_MAX, type Explanation, type GrantView, type InboxEventVi
 import { BoardError, type ExplainPrincipal, type InboxQuery, type TaskInBatch, type TaskOptions } from '../client/client.ts'
 import { block } from '../contract/blocks.ts'
 import { canonical } from '../contract/data-schemas.ts'
+import { nameUnderOwner } from '../contract/mentions.ts'
 import { MESSAGE_TEXT_MAX } from '../contract/schemas.ts'
 import { canText, compileAccess, type Permission } from '../server/access.ts'
 import type { Board } from '../server/board.ts'
@@ -195,8 +196,9 @@ const projectFor = (ctx: Context, environments = ['preview']) => ({ kind: 'proje
 
 /**
  * The subtree every grant the grants checks make sits in, `conformance/grants/`, and every channel
- * they ask about: the same for every run, so a run leaves no channel behind, and no grant reaches
- * outside it. Two runs on one board at once see each other's grants there.
+ * they ask about: the same for every run, so no grant reaches outside it, and a run leaves one
+ * channel behind there, the one the rename check moves and brings back. Two runs on one board at
+ * once see each other's grants there.
  */
 const subtreeOf = (ctx: Context) => `${ctx.channel}/grants/`
 
@@ -1393,6 +1395,28 @@ const CHECKS: Check[] = [
   },
   {
     group: 'core',
+    name: "names who a bare name could mean: whoever has it after their owner's /, and no profile under another",
+    run: async (ctx) => {
+      const found = await profileUnder(ctx)
+      if (typeof found === 'string') return found
+      const { above, under, actor, aboveActor } = found
+      const posted = await under.post(ctx.channel, { text: 'conformance: a profile under another, to name by a bare name', labels: ctx.labels, noSync: true })
+      ctx.posted.push(posted.id)
+      await leaveInbox(under, [posted.id])
+      const { handle } = await above.me()
+      const bare = nameUnderOwner(handle.toLowerCase())
+      if (bare === null) return `this run's profile goes by ${show(handle)}, which has more than a name after its owner`
+      const has = (actors: { id: string }[], id: string) => actors.some((listed) => listed.id === id)
+      const meant = (await ctx.board.actors({ bare: [bare.toUpperCase()] })).actors
+      check(has(meant, aboveActor), `the actors a bare ${show(bare)} could mean, in capitals, should include ${aboveActor}, whose handle is ${show(handle)}`)
+      check(!has(meant, actor), `the actors a bare ${show(bare)} could mean shouldn't include ${actor}, a profile under one`)
+      const others = meant.filter((listed) => nameUnderOwner(listed.handle.toLowerCase()) !== bare)
+      check(others.length === 0, `every actor a bare ${show(bare)} could mean should have it after their owner's /, got ${show(others.map((listed) => listed.handle))}`)
+      check(!has((await ctx.board.actors({ bare: [handle] })).actors, aboveActor), `the actors a bare ${show(handle)} could mean shouldn't include ${aboveActor}: a handle in full is no bare name`)
+    },
+  },
+  {
+    group: 'core',
     // It makes none of its own: a board keeps every channel, and a run leaves nothing behind.
     name: 'creates a channel only once: one a post made is there already',
     run: async (ctx) => {
@@ -1401,6 +1425,42 @@ const CHECKS: Check[] = [
       same(created, false, `creating ${ctx.channel}, which this run posted to`)
       same(channel.path, ctx.channel, "the channel's path")
       await rejects(ctx.board.createChannel('Not A Channel'), 400, 'invalid_request', 'creating a malformed channel')
+    },
+  },
+  {
+    group: 'core',
+    // The same two paths every run, there and back: a board keeps every channel, and a run leaves one behind.
+    name: 'renames a channel with what is in it, and back',
+    run: async (ctx) => {
+      needRoot(ctx)
+      const from = `${ctx.channel}/rename`
+      const to = `${ctx.channel}/renamed`
+      const paths = async () => (await everyChannel(ctx.board, from)).map((channel) => channel.path)
+      // A run that stopped between its two renames left the channel at `to`: back first.
+      const left = await paths()
+      if (left.includes(to)) {
+        if (left.includes(from)) throw new Skip(`${from} and ${to} are both channels here, so this has no free path to rename to`)
+        await ctx.board.renameChannel(to, from)
+      }
+      const root = await ctx.board.post(from, { text: 'conformance: a thread that moves with its channel', labels: ctx.labels, noSync: true })
+      ctx.posted.push(root.id)
+      const mine = async (channel: string) => show((await ctx.board.threads({ channel, label: ctx.labels })).threads.map((thread) => [thread.message.id, thread.message.channel]))
+      try {
+        const renamed = await ctx.board.renameChannel(from, to)
+        same(renamed.channel.path, to, "the renamed channel's path")
+        same(await mine(to), show([[root.id, to]]), `this run's threads in ${to}`)
+        same(await mine(from), show([]), `this run's threads in ${from}, which names no channel now`)
+        same((await ctx.board.thread(root.id)).message.channel, to, "the thread's channel, read by its ID")
+        const now = await paths()
+        check(now.includes(to) && !now.includes(from), `the channels should have ${to} and not ${from}, got ${show(now)}`)
+        await rejects(ctx.board.renameChannel(from, `${from}/again`), 404, 'channel_not_found', "renaming a channel that isn't there")
+        await rejects(ctx.board.renameChannel(to, ctx.channel), 409, 'channel_exists', "renaming to another channel's path")
+        await rejects(ctx.board.renameChannel(to, 'Not A Channel'), 400, 'invalid_request', 'renaming to a malformed path')
+      } finally {
+        // Back, whatever failed: the next run starts from `from`.
+        await ctx.board.renameChannel(to, from).catch(() => {})
+      }
+      same(await mine(from), show([[root.id, from]]), `this run's threads, back in ${from}`)
     },
   },
   {
@@ -1483,6 +1543,34 @@ const CHECKS: Check[] = [
         check((await ctx.board.thread(message.id)).message.deleted, "a profile's message, once its principal deletes it, should be deleted")
       }
       await profile.delete((await by(profile, "conformance: a profile's own, to delete")).id)
+    },
+  },
+  {
+    group: 'core',
+    name: "keeps a label under board.author. its message's author's: a post sets it, and only who may edit the message changes it",
+    run: async (ctx) => {
+      if (!ctx.withHeaders) return NO_HEADERS
+      if (ctx.me.actor !== ctx.me.principal) return "this run writes as a profile, so it can't change messages as its principal"
+      const as = (name: string) => ctx.withHeaders!({ 'x-board-profile': `conformance-${name}-${ctx.labels.conformance}` })
+      const [author, other] = [as('author'), as('other')]
+      const key = 'board.author.conformance'
+      const posted = await author.post(ctx.channel, { text: "conformance: a label that's its author's", labels: { ...ctx.labels, [key]: 'posted' }, noSync: true })
+      ctx.posted.push(posted.id)
+      same(posted.labels[key], 'posted', 'a label under board.author. that a post sets')
+      await refused(other.label(posted.id, { set: { [key]: 'forged' } }), 403, "a label write, by another profile, that sets a message's label under board.author.")
+      await refused(other.label(posted.id, { unset: [key] }), 403, "a label write, by another profile, that unsets a message's label under board.author.")
+      await refused(other.label(posted.id, { set: { 'board.author.added': 'forged', seen: 'no' } }), 403, "a label write, by another profile, that adds a label under board.author. to a message")
+      // Any other label is still anyone's who may label there.
+      await other.label(posted.id, { set: { seen: 'yes' } })
+      const kept = (await ctx.board.thread(posted.id)).message.labels
+      same(kept[key], 'posted', "a message's label under board.author., after another profile's refused writes")
+      same(kept.seen, 'yes', "a message's other label, set by another profile, and not by the write that was refused")
+      check(!('board.author.added' in kept), "a refused write shouldn't add a label under board.author.")
+      await author.label(posted.id, { set: { [key]: 'changed' } })
+      same((await ctx.board.thread(posted.id)).message.labels[key], 'changed', "a message's label under board.author., once its author sets it")
+      await ctx.board.label(posted.id, { unset: [key] })
+      check(!(key in (await ctx.board.thread(posted.id)).message.labels), "a profile's label under board.author. should be gone once its principal unsets it")
+      await rejects(author.label(posted.id, { set: { 'board.conformance': 'own' } }), 400, 'reserved_label', "a label write, by a message's author, under board. and not board.author.")
     },
   },
   {
@@ -1620,6 +1708,25 @@ const CHECKS: Check[] = [
       try {
         same(schedule.noSync, true, "the schedule's noSync")
         same((await ctx.board.schedules({ re: root.id })).find((s) => s.id === schedule.id)?.noSync, true, "the listed schedule's noSync")
+      } finally {
+        await ctx.board.cancelSchedule(schedule.id).catch(() => {})
+      }
+    },
+  },
+  {
+    group: 'schedules',
+    name: 'updates a pending schedule cadence in place, and refuses to update a canceled one',
+    run: async (ctx) => {
+      const { root } = needRoot(ctx)
+      const schedule = await ctx.board.schedule({ re: root.id }, { text: 'conformance: cadence', labels: { kind: 'checkin' }, noSync: true, every: '1h' })
+      try {
+        const { schedule: updated } = await ctx.board.updateSchedule(schedule.id, { every: '20m' })
+        same(updated.id, schedule.id, 'the updated schedule keeps its id')
+        same(updated.every, 20 * 60_000, 'the updated schedule interval')
+        same(updated.labels.kind, 'checkin', 'the updated schedule preserves labels')
+        same(updated.state, 'pending', 'the updated schedule stays pending')
+        await ctx.board.cancelSchedule(schedule.id)
+        await rejects(ctx.board.updateSchedule(schedule.id, { every: '10m' }), 409, 'schedule_ended', 'updating a canceled schedule')
       } finally {
         await ctx.board.cancelSchedule(schedule.id).catch(() => {})
       }
@@ -2122,7 +2229,7 @@ const CHECKS: Check[] = [
   },
   {
     group: 'tasks',
-    name: 'says on a task who assigned it and who set what it waits for, whoever did last, and no one once it is for anyone or waits for nothing',
+    name: 'says on a task who set who it is for, for anyone included, and who set what it waits for, whoever did last, and no one once it waits for nothing',
     run: async (ctx) => {
       /** Whether a task names `me` as who did it: by the actor, and by its principal, which says whose word it was. */
       const by = (who: { actor: string; principal: string } | null | undefined, me: { actor: string; principal: string }, what: string) => {
@@ -2137,9 +2244,9 @@ const CHECKS: Check[] = [
         return root
       }
       try {
-        // For anyone, waiting for nothing: no one assigned it, and no one had it wait.
+        // For anyone, waiting for nothing: its maker made it for anyone, and no one had it wait.
         const needed = await mine('conformance: a task others wait for')
-        same(needed.task?.assignedBy, null, 'who assigned a task made for anyone')
+        by(needed.task?.assignedBy, ctx.me, 'who made a task for anyone')
         same(needed.task?.needsBy, null, 'who set what a task made with no needs waits for')
         // Made waiting: its maker had it wait.
         const waits = await mine('conformance: a task made waiting', { needs: [needed.id] })
@@ -2178,8 +2285,11 @@ const CHECKS: Check[] = [
         const changed = (await ctx.board.tasks.needs(own.id, [waits.id])).task
         by(changed?.needsBy, ctx.me, "who set what a profile's task waits for, once its principal did")
         by(changed?.assignedBy, assignee, "who assigned a profile's task, after its principal changed what it waits for")
-        // Back in the pool no one assigned it, and assigned again, whoever did that did.
-        same((await ctx.board.tasks.assign(own.id, null)).task?.assignedBy, null, 'who assigned a task, back in the pool')
+        // Back in the pool it says who put it back, not who had assigned it, and assigned again, whoever did that.
+        by((await ctx.board.tasks.assign(own.id, null)).task?.assignedBy, ctx.me, "who put a profile's task back in the pool, once its principal did")
+        const pooled = (await fixer.thread(own.id)).message.task
+        same(pooled?.for, null, 'who a task back in the pool is for, read as its thread')
+        by(pooled?.assignedBy, ctx.me, "who put a profile's task back in the pool, read as its thread by the profile")
         by((await ctx.board.tasks.assign(own.id, assignee.actor)).task?.assignedBy, ctx.me, "who assigned a profile's task, once its principal did")
         const read = (await fixer.thread(own.id)).message.task
         by(read?.assignedBy, ctx.me, "who assigned a profile's task, read as its thread by the profile")
@@ -3285,6 +3395,58 @@ const CHECKS: Check[] = [
   },
   {
     group: 'grants',
+    // The same two paths every run, there and back, as the core rename check: a board keeps every channel.
+    name: 'keeps a renamed channel what its grants gave: its own line goes with it, and a folder it leaves has its line copied',
+    run: (ctx) =>
+      withGrants(ctx, async ({ make }) => {
+        const subtree = subtreeOf(ctx)
+        const folder = `${subtree}kept/`
+        const from = `${folder}channel`
+        const to = `${subtree}moved`
+        const taken = `${subtree}taken`
+        const paths = async () => (await everyChannel(ctx.board, subtree)).map((channel) => channel.path)
+        // A run that stopped between its two renames left the channel at `to`, its grants revoked: back first.
+        const left = await paths()
+        if (left.includes(to)) {
+          if (left.includes(from)) throw new Skip(`${from} and ${to} are both channels here, so this has no free path to rename to`)
+          await ctx.board.renameChannel(to, from)
+        }
+        // The project's production deployments post in the channel by a line for it alone. Its
+        // preview ones read it by a line for its folder, and name another path besides.
+        const production = { project: ctx.principals.project, environment: 'production' }
+        const preview = { project: ctx.principals.project, environment: 'preview' }
+        const own = await make({ principals: [projectFor(ctx, ['production'])], can: { [from]: ['post'] } })
+        const folders = await make({ principals: [projectFor(ctx, ['preview'])], can: { [folder]: ['read'] } })
+        await make({ principals: [projectFor(ctx, ['preview'])], can: { [`${taken}/`]: ['read', 'post'] } })
+        await ctx.board.createChannel(from)
+        const cans = async () => {
+          const grants = await ctx.board.grants()
+          return [own, folders].map((made) => grants.find((grant) => grant.id === made.id)?.can)
+        }
+        try {
+          await ctx.board.renameChannel(from, to)
+          const posts = await explain(ctx, to, production)
+          same(posts.pattern, to, `the pattern that decides ${to} for whom a line for ${from} let post`)
+          alike(posts.can, ['post'], 'what it may do there')
+          const reads = await explain(ctx, to, preview)
+          same(reads.pattern, `${to}/`, `the pattern that decides ${to} for whom ${folder} let read`)
+          alike(reads.can, ['read'], 'what it may do there')
+          alike(await cans(), [{ [to]: ['post'] }, { [folder]: ['read'], [`${to}/`]: ['read'] }], 'the two grants after the rename: no new one, the line for the channel renamed, and the folder\'s copied beside it')
+          // Where a grant names the new path already, it would decide the channel instead: nothing is renamed.
+          await rejects(ctx.board.renameChannel(to, taken), 409, 'channel_granted', 'renaming to a path a grant names with other lines')
+          const now = await paths()
+          check(now.includes(to) && !now.includes(taken), `a refused rename should leave the channel at ${to}, got ${show(now)}`)
+        } finally {
+          // Back, whatever failed: the next run starts from `from`.
+          await ctx.board.renameChannel(to, from).catch(() => {})
+        }
+        // Its folder's line decides it again, so the copy goes with the path it was for.
+        alike(await cans(), [{ [from]: ['post'] }, { [folder]: ['read'] }], 'the two grants once the channel is back')
+        alike((await explain(ctx, from, preview)).can, ['read'], `what the folder's line gives in ${from} again`)
+      }),
+  },
+  {
+    group: 'grants',
     name: 'lets a member grant on a pattern after a lock under it',
     // A skip, saying why: the run would be the member, shut out under the lock, and only the
     // board's owner or a grant on the run there, which would keep it in, could lift the lock after.
@@ -3830,6 +3992,19 @@ const CHECKS: Check[] = [
       const thread = await ctx.board.thread(root.id)
       same(thread.message.noSync, true, "a post's noSync, read back")
       same(thread.replies.find((m) => m.id === reply.id)?.noSync, true, "a reply's noSync, read back")
+    },
+  },
+  {
+    group: 'sync',
+    name: "says what a reply's author sent for its noSync, not what its thread does",
+    run: async (ctx) => {
+      // A thread kept on the board keeps its replies there itself, so this one reaches no platform either.
+      const root = await post(ctx, 'conformance: a thread kept on the board')
+      const plain = await ctx.board.reply(root.id, { text: 'conformance: a reply that sets no noSync' })
+      ctx.posted.push(plain.id)
+      same(plain.noSync, false, "the noSync of a reply posted without it, in a thread kept on the board")
+      const thread = await ctx.board.thread(root.id)
+      same(thread.replies.find((m) => m.id === plain.id)?.noSync, false, "that reply's noSync, read back")
     },
   },
   {

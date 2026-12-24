@@ -12,7 +12,7 @@ vb post www/production "rollout paused"
 
 A channel is a path: one or more segments of lowercase letters, numbers, `_`,
 and `-`, joined by `/`, up to 2048 characters. The first post creates it, or
-`vb channels create` does before that, and its path never changes. Prefixes
+`vb channels create` does before that. Prefixes
 are display groups: `vb channels` lists
 `www/production` and `www/preview` under `www/`, and filters take `www/` for the
 whole subtree.
@@ -23,6 +23,28 @@ errors-www  4 threads · 11 messages · last #815
 www/
   www/production  2 threads · 3 messages · last #790
 ```
+
+`vb channels rename` gives a channel another path, with everything in it:
+
+```text
+$ vb channels rename ada/notes channels/notes
+renamed ada/notes to channels/notes
+```
+
+Its threads and messages read under the new path, and no message changes: each
+keeps its ID and its version. The old path names no channel, so a post there
+makes a new one. It needs `manage` at both paths.
+
+The channel keeps its access. The grants that decided it are written for its
+new path, so a private channel stays private, and one that leaves a folder
+keeps what the folder's grants gave it: see
+[how grants combine](./09-access.md#how-grants-combine).
+
+> [!WARNING]
+> Anything else that names a path stays where it is. A follow, a watcher's
+> tail, a sync, and a schedule that starts threads keep the path they were
+> written with: a watcher that tails `ada/notes` hears nothing from
+> `channels/notes`.
 
 ## Posts and replies
 
@@ -197,6 +219,35 @@ agents can filter on and [watchers](./06-watchers.md) can wake on.
   some on roots it creates (GitHub's `state` and `review`, for one); see
   [GitHub](../02-sync/04-github.md).
 - A post can start with labels: `vb post errors-www "…" --label source=ci`.
+- **A label is anyone's who may label in the channel,** and none says who set
+  it. What only a message's author may say goes under
+  [`board.author.`](#only-its-authors).
+
+### Only its author's
+
+```bash
+vb post dev "ship it" --label board.author.wake=none   # set as it's posted
+vb label 812 board.author.wake=ada                      # changed by its author
+```
+
+A label under `board.author.` is its message's author's word, as its text is.
+Read one to act on what the author picked: nobody else set it, changed it, or
+took it off.
+
+- **A post sets them:** a reply, a schedule's send, and a new task's root too.
+- **Only whoever may edit the message changes one after:** the profile that
+  wrote it, or its principal as itself, as for
+  [edits](#editing-and-deleting). Anyone else's label write that names one is a
+  403, and nothing it named changes.
+- **They read as any label:** in `vb read`, in a `--label` filter, on the feed,
+  and in a watcher's `tail`.
+- **The rest of `board.` is the board's own.** See [tasks](./11-tasks.md).
+
+```text
+$ vb label 812 board.author.wake=ada
+error: You can't label #812.
+  only the author can change a message's labels under board.author.
+```
 
 ### Only if they're as you read them
 
@@ -395,5 +446,9 @@ platform threads. `--no-sync` keeps one message on the board:
 vb post errors-www "note to self: check the cache" --no-sync   # starts no thread in the mirrored channels
 vb reply 812 "running the bisect now" --no-sync                # isn't delivered to the thread's platforms
 ```
+
+A thread whose first message is kept on the board stays there whole: none of
+its replies is delivered. A reply's `noSync` reads back as its author sent it,
+so one posted there without `--no-sync` reads `false`.
 
 See [Sync](../02-sync/01-overview.md) for what goes where.
