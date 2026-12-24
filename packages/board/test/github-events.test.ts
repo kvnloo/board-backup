@@ -830,3 +830,34 @@ it.each(['before', 'after'])("keeps no CI failure of a commit the PR was past be
   const { labels } = (await read())[0]!
   expect([labels.head, Object.keys(labels).filter((key) => key.startsWith('ci.'))]).toEqual([C, []])
 })
+
+it("lets no one but the sync change the records it tells a late event by, and leaves other labels anyone's", async () => {
+  const { forward, landed, read, call } = await setup()
+  await forward('pull_request', { ...opened, pull_request: pr({ updated_at: at(0) }) })
+  const comment = (action: string, body: string, minute: number, id = 501) =>
+    ({ action, comment: { id, body, user: grace, updated_at: at(minute) }, issue: prAsIssue({ updated_at: at(minute) }), repository: web, sender: grace })
+  await forward('issue_comment', comment('created', 'my token is hunter2', 1))
+  const [root, reply] = await landed(2)
+  // A clock far ahead would keep the comment's edit and delete out, and an ID in sync.deleted the next comment.
+  for (const [id, change] of [
+    [reply!.id, { set: { updated: '2099-01-01T00:00:00Z' } }],
+    [root!.id, { set: { 'sync.deleted': '502' } }],
+    [root!.id, { set: { 'updated.state': '2099-01-01T00:00:00Z' } }],
+    [root!.id, { unset: ['updated'] }],
+    [root!.id, { set: { owner: 'julian', 'review.dismissed': '9' } }],
+  ] as const)
+    expect(await call('POST', `/messages/${id}/labels`, change)).toMatchObject({ status: 403, body: { error: { code: 'forbidden' } } })
+  expect((await call('POST', `/messages/${root!.id}/labels`, { set: { owner: 'julian' } })).status).toBe(200)
+
+  await forward('issue_comment', comment('edited', 'my token is gone', 2))
+  await vi.waitFor(async () => expect((await read())[1]!.text).toBe('my token is gone'))
+  await forward('issue_comment', comment('created', 'Rotated it.', 3, 502))
+  await landed(3)
+  expect((await read())[0]!.labels).toMatchObject({ owner: 'julian', state: 'open' })
+})
+
+it("leaves the same labels anyone's on a message written on the board", async () => {
+  const { call } = await setup()
+  const { body } = await call('POST', '/messages', { channel: 'prs', text: 'mine', labels: { updated: 'monday' } })
+  expect((await call('POST', `/messages/${body.message.id}/labels`, { set: { updated: 'tuesday', 'sync.note': '1' } })).status).toBe(200)
+})

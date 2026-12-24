@@ -228,6 +228,9 @@ is the PR's whole conversation. Label changes are ordinary events: a PR leaving
 - **The mirror owns `state`, `head`, `review`, `review.by`, `review.id`, `review.dismissed`, `updated`, `updated.title`, `updated.review`, `updated.state`, `ci.*`, `sync.*`, `tag.*`, and `assignee.*`** on GitHub roots.
   Change them on the board, and the next GitHub event overwrites them. Other board
   labels are yours, and never sync out.
+- **Only the mirror changes its records.** `updated`, `updated.*`, `sync.*`,
+  `review.id`, and `review.dismissed` say which events are late, so on a message
+  that came from GitHub, anyone else's write of one is 403.
 
 ## Comments on PRs the board hasn't seen
 
