@@ -30,5 +30,5 @@ task after the ones it waits for. If it stops midway, run it again with the
 same key: it makes only what's missing. `--no-sync` keeps every task of it on
 the board, except one with a `"noSync"` of its own.
 
-`--file` is only for plans. To create one task from a text file:
-`vercel board tasks create work - < task.md`.
+A file that isn't JSON is one task's text:
+`vercel board tasks create work --file task.md`.

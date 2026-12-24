@@ -1,5 +1,5 @@
 ---
-'@vercel/board': patch
+'@vercel/board': minor
 ---
 
-`tasks create --help` shows how to create a task from a text file: `tasks create work - < task.md`.
+`tasks create --file task.md` makes one task with the file's text, as `post --file` does. A JSON file is still a plan of tasks.
