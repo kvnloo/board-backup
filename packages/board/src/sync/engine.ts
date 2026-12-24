@@ -22,7 +22,7 @@ import { channelMissing, opensBlock, routesFor, ReceivedEvent, ResolvedTarget, U
 import type { SyncIn, SyncOut } from './fn.ts'
 import { ChannelPath } from '../contract/schemas.ts'
 import { byVercelBot, displayText, vercelDeployments, type VercelDeployment } from '../contract/bots.ts'
-import { actorAbove, actorParts, platformProfile, shownName, viaText } from '../contract/profiles.ts'
+import { actorAbove, actorParts, isProfileName, platformProfile, profileShownName, shownName, viaText } from '../contract/profiles.ts'
 
 /** An event as sync gets it: a board event's view, with the message as it was before for a label change. */
 export type SyncEvent = BoardEventView & { before?: MessageView }
@@ -281,6 +281,7 @@ export function createSyncEngine(entries: Record<string, SyncProvider>) {
           avatar: actor.avatar,
           ...(actor.via ? { via: { ...actor.via } } : {}),
           ...(actor.platform ? { platform: actor.platform } : {}),
+          ...(actor.person ? { person: actor.person } : {}),
           ...(actor.verified ? { verified: true as const } : {}),
         }
     }
@@ -896,11 +897,11 @@ export function createSyncEngine(entries: Record<string, SyncProvider>) {
 
   /**
    * A message's text for a platform, through entry `key`. A mention is `@[actor-id]`, settled when
-   * the message was written: it reads natively when the actor is one of this entry's own users
-   * (`@[slack:user:U0456]` also naming this sync's own profile of them), and as the actor's name
-   * otherwise. An `@[email]` is whoever the platform finds with it, or the email, for the first 10
- * a message names. Everything else
-   * is text and goes as written, an `@handle` included: no sync reads one as a mention.
+   * the message was written: it's the platform's own when the actor is one of this entry's users
+   * (`@[slack:user:U0456]` also naming this sync's own profile of them) or a person one of them is,
+   * and the actor's handle as code otherwise. An `@[email]` is whoever the platform finds with it,
+   * or the email, for the first 10 a message names. Everything else is text and goes as written, an
+   * `@handle` included: no sync reads one as a mention.
    */
   async function textFor(key: string, actors: Actors, text: string): Promise<string> {
     const exact = extractMentions(text).flatMap((token) => (token.kind === 'actor' ? [token.actor] : []))
@@ -916,8 +917,37 @@ export function createSyncEngine(entries: Record<string, SyncProvider>) {
       if (token.kind === 'handle') return null
       if (found.has(token.actor)) return found.get(token.actor) ?? token.actor
       const actor = actorNamed(token.actor, actors)
-      return actor ? (nativeMention(key, actor.id, actors) ?? actor.name) : unmetMention(key, token.actor, actors)
+      // A person linked to one of this entry's users is mentioned as them, though they never wrote on the board.
+      return nativeMention(key, actor?.id ?? token.actor, actors) ?? (actor ? null : unmetMention(key, token.actor, actors)) ?? handleMention(token.actor, actors)
     })
+  }
+
+  /**
+   * An actor the platform has no mention for, as the handle to mention them by on the board. It's
+   * code, so no platform takes it for one of its own users: a bare `@ada` on GitHub notifies whoever
+   * has that login. Null for an ID that says nothing of whose it is, which goes as written.
+   */
+  function handleMention(id: string, actors: Actors): string | null {
+    const handle = handleOf(id, actors)
+    return handle === null ? null : `\`@${handle.replace(/[`\s]+/g, '-')}\``
+  }
+
+  /**
+   * An actor's handle, and for a profile under another the one it shows by: `julian/claude` for
+   * `julian/claude/812`. An agent the board has never heard from, as one just renamed, has the
+   * handle it will write under: whoever it acts for, then its profile.
+   */
+  function handleOf(id: string, actors: Actors): string | null {
+    const handle = actorNamed(id, actors)?.handle ?? null
+    const { principal, profile } = actorParts(id)
+    if (profile !== null && platformProfile(profile) !== null) return handle
+    // Someone only their agents have written for is named by them.
+    const owner = () => actors.byId[principal]?.handle ?? Object.values(actors.byId).find((actor) => actor.via && actorParts(actor.id).principal === principal)?.via?.name ?? null
+    if (profile === null) return handle ?? owner()
+    const shown = profileShownName(profile)
+    if (handle !== null) return handle.toLowerCase().endsWith(`/${profile.toLowerCase()}`) ? handle.slice(0, handle.length - (profile.length - shown.length)) : handle
+    const acts = isProfileName(profile) ? owner() : null
+    return acts === null ? null : `${acts}/${shown}`
   }
 
   /**
@@ -953,13 +983,16 @@ export function createSyncEngine(entries: Record<string, SyncProvider>) {
     return id?.startsWith(`${key}:`) ? id.slice(key.length + 1) : null
   }
 
-  /** How entry `key`'s platform mentions an actor: natively when it's one of that entry's users, found on the platform by their ID there, or null. */
+  /**
+   * How entry `key`'s platform mentions an actor: natively when it's one of that entry's users,
+   * found on the platform by their ID there, or a person this sync says one of them is. Null for
+   * anyone else, a person only another sync's word links included.
+   */
   function nativeMention(key: string, actor: string, actors: Actors): string | null {
-    const account = actors.byId[actor]
-    const user = account ? userOf(key, actor, actors) : null
-    if (user === null) return null
+    const account = [actors.byId[actor], ...Object.values(actors.byId).filter(({ person }) => person === actor)].find((one) => one && userOf(key, one.id, actors) !== null)
+    if (!account) return null
     const platform = platformOf(key)
-    return platform.mention({ ...account!, id: `${platform.platform}:${user}` })
+    return platform.mention({ ...account, id: `${platform.platform}:${userOf(key, account.id, actors)}` })
   }
 
   /** A board message as markdown for a platform, which converts it to its own format: by `renderer`, or the provider's own. */
