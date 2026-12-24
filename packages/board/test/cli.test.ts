@@ -1302,7 +1302,7 @@ describe('cli', () => {
     expect((await vb(['post', 'dev', '-m', 'on it'])).stderr).toContain("vb post <CHANNEL> <TEXT>")
     const label = await vb(['label', '12', '--set', 'state=done'])
     expect(label).toMatchObject({ code: 2, stderr: expect.stringContaining('error: Unknown option --set for vb label. Its labels are arguments.\n') })
-    expect(label.stderr).toContain("vb label <ID> <LABEL>")
+    expect(label.stderr).toContain("vb label <ID> '<KEY=VALUE>'")
     expect(await vb(['read', 'dev', '--board', 'design'])).toMatchObject({ code: 2, stderr: expect.stringContaining('error: Unknown option --board for vb read. Did you mean --name?\n') })
   }, 30_000)
 

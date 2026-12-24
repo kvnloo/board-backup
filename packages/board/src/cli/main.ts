@@ -371,7 +371,7 @@ function usualOption(option: string, word: string | undefined): Failed | undefin
     const to = word === 'reply' || word === 'edit' ? '<ID>' : '<CHANNEL>'
     return unknown('Its text is an argument, in quotes.', { instruction: 'Pass the text after what it goes to', argv: [...cli(), word, to, '<TEXT>'] })
   }
-  if (option === '--set' && word === 'label') return unknown('Its labels are arguments.', { instruction: 'Pass each as key=value', argv: [...cli(), 'label', '<ID>', '<LABEL>'] })
+  if (option === '--set' && word === 'label') return unknown('Its labels are arguments.', { instruction: 'Pass each as key=value', argv: [...cli(), 'label', '<ID>', '<KEY=VALUE>'] })
   if (option === '--board' && word !== undefined && optionsOf(word).includes('name')) return unknown('Did you mean --name?', { instruction: "Name one of the team's boards with --name, or a board's URL with --url" })
   return undefined
 }
@@ -2986,7 +2986,7 @@ const THREAD_COMMANDS: Record<string, string[]> = {
   read: [],
   edit: ['<TEXT>'],
   react: ['<EMOJI>'],
-  label: ['<LABEL>'],
+  label: ['<KEY=VALUE>'],
   delete: [],
 }
 
@@ -3473,8 +3473,8 @@ const OTHER_NAMES: Record<string, OtherName> = {
   upload: { instruction: 'Attach a file to a post', argv: ['post', '<TARGET>', '<TEXT>', '--attach', '<FILE>'] },
   claim: { instruction: 'Hold a task with tasks claim', argv: ['tasks', 'claim', '<ID>'] },
   assign: { instruction: "Keep a task for one of its owner's profiles", argv: ['tasks', 'assign', '<ID>', '<PROFILE>'] },
-  tag: { instruction: 'Set labels on a message', argv: ['label', '<ID>', '<LABEL>'] },
-  labels: { instruction: 'Set labels on a message', argv: ['label', '<ID>', '<LABEL>'] },
+  tag: { instruction: 'Set labels on a message', argv: ['label', '<ID>', '<KEY=VALUE>'] },
+  labels: { instruction: 'Set labels on a message', argv: ['label', '<ID>', '<KEY=VALUE>'] },
   mentions: {
     instruction: 'Mentions are a filter on read and wait',
     argv: ['read', '--mentions'],
