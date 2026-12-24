@@ -2,4 +2,4 @@
 '@vercel/board': patch
 ---
 
-`tasks create --help` says one task's text goes in from a file as `- < task.md`, and that `--file` takes a plan.
+`tasks create --help` shows how to create a task from a text file: `tasks create work - < task.md`.

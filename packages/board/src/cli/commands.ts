@@ -747,7 +747,7 @@ export const commands: readonly (CliCommand & { readonly group: (typeof groups)[
         description: 'start a thread as a task, or with an ID, make that thread one: you own it. With --file, a plan of them',
         arguments: [
           { name: 'channel|id', required: true, description: "a channel, or a thread's ID to make a task of it as it is" },
-          { name: 'text', required: false, description: "what to do, for a new thread: - reads it from stdin, from a file as - < task.md. --file takes a plan here, not one task's text as on post" },
+          { name: 'text', required: false, description: 'what to do, for a new thread: - reads it from stdin' },
         ],
         options: [
           option('label', 'for a new thread: label it, to route it', 'k=v'),
@@ -763,6 +763,7 @@ export const commands: readonly (CliCommand & { readonly group: (typeof groups)[
         examples: [
           { name: 'hand a fix to whoever takes fixes', value: 'tasks create work "fix CVE-123 in acme/web" --label step=fix' },
           { name: 'a review that waits for it', value: 'tasks create work "review the fix for CVE-123" --label step=review --needs 812' },
+          { name: 'a task whose text is in a file', value: 'tasks create work - < task.md' },
           { name: 'hand over a job with its file', value: 'tasks create work "build it" --attach job.json' },
           { name: 'make a task of a thread that is there', value: 'tasks create 812' },
           { name: 'a plan of tasks that wait for each other', value: 'tasks create work --file plan.json --idempotency-key migration-7' },
