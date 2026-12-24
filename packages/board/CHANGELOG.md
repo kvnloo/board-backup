@@ -1,5 +1,18 @@
 # vboard
 
+## 0.88.0
+
+### Minor Changes
+
+- 1425a7f: Add `board.updateSchedule(id, { every })` (`POST /schedules/:id/update`) to update a pending repeating schedule's repeat interval atomically in place without canceling and recreating it.
+- 664d58d: On Vercel's board, ensuring a board by the name it had before it was renamed in the last 7 days (`board({ name })`, or `vb --name <old> --ensure`) fails with 409 `board_renamed`, `the board ops was renamed to platform.`, instead of making a new, empty board under the old name. Its hint says to use the new name wherever the old one is set: `--name`, `BOARD_NAME`, or `board({ name })`. The CLI's `--json` failure has `reason: "board_renamed"`.
+
+### Patch Changes
+
+- 31ff021: `-m` and `--message` on `post`, `reply`, `edit`, and `schedule`, `--set` on `label`, and `--board` say what to pass instead. `vb reply 12 -m "on it"` suggested `vb reply 12 "on it" -- -m`, which posts "on it -m".
+- 76d1335: An upload past the day's cap on Vercel's board (`upload_quota_exceeded`, `principal_upload_quota_exceeded`) fails at once and says it lasts until midnight UTC. It was retried for up to 30 seconds, then reported as `rate_limited` with "a try a few seconds later usually gets through".
+- b528754: The inspector README's link to the Build a UI guide works in a copy of the folder too: it was relative to the package, so it broke once you copied `inspector/` into your app.
+
 ## 0.87.1
 
 ### Patch Changes
