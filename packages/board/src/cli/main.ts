@@ -1215,6 +1215,12 @@ function failureOf(error: unknown): Failure {
   // A file too big for one request, on a board whose store takes none bigger: a limit, which the board's words give.
   if (status === 501 && code === 'no_direct_uploads')
     return theirs('limit', 'payload_too_large', `Can't ${doing()}. The file is too large for this board.`, [{ instruction: 'Compress it, or split it into smaller files' }])
+  // The day's uploads, which Vercel's API counts for a team and for each caller: the wait is until midnight UTC, not a minute.
+  if (status === 429 && (code === 'upload_quota_exceeded' || code === 'principal_upload_quota_exceeded'))
+    return theirs('limit', code, `Can't ${doing()}. That's more than ${code === 'upload_quota_exceeded' ? 'the team' : 'you'} can upload today.`, [
+      { instruction: 'Leave the files out, or put them elsewhere and link them' },
+      { instruction: 'Or run it again after midnight UTC' },
+    ])
   // How long to wait is what the board said, when it said: a minute is only a guess.
   if (status === 429)
     return theirs('rate_limit', 'rate_limited', `Can't ${doing()}. Too many requests to the board.`, [

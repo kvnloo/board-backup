@@ -521,6 +521,8 @@ const apiKind = (kind: ApiActorView['kind']): ActorView['kind'] => (kind === 'ap
 const RETRIES = 4
 /** What the API or its gateway answers when it may answer the same request on another try: unavailable, or a gateway's lost answer. */
 const TRANSIENT = new Set([502, 503, 504])
+/** The API's 429s for a day's uploads, a team's and a caller's: they last until midnight UTC, so no try again helps. */
+const DAILY_UPLOAD_CAPS = new Set(['upload_quota_exceeded', 'principal_upload_quota_exceeded'])
 /** The first wait before sending again, doubling each time. */
 const RETRY_MS = 1000
 
@@ -1007,12 +1009,13 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
         }
         return body as T
       }
-      if (attempt < RETRIES && !init.signal?.aborted && (response.status === 429 || (TRANSIENT.has(response.status) && repeatable))) {
+      const error = (body as { error?: { code?: string; message?: string; reason?: unknown; name?: unknown; saml?: unknown; invalidToken?: unknown } } | undefined)?.error
+      const dailyCap = response.status === 429 && DAILY_UPLOAD_CAPS.has(error?.code ?? '')
+      if (attempt < RETRIES && !init.signal?.aborted && ((response.status === 429 && !dailyCap) || (TRANSIENT.has(response.status) && repeatable))) {
         await pause(retryWait(attempt, response.headers.get('retry-after')), init.signal)
         init.signal?.throwIfAborted()
         continue
       }
-      const error = (body as { error?: { code?: string; message?: string; reason?: unknown; name?: unknown; saml?: unknown; invalidToken?: unknown } } | undefined)?.error
       // A token that expired while this ran, as a long wait outlives a login's access token: the API did nothing
       // with it, and the credential is asked for again on each try, which refreshes a login. Once, so a token
       // that's revoked or the one passed fails here as it is.
@@ -1022,7 +1025,7 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
         init.signal?.throwIfAborted()
         continue
       }
-      if (response.status === 429) throw throttled(response, error?.code ?? 'rate_limited', attempt, Date.now() - started)
+      if (response.status === 429 && !dailyCap) throw throttled(response, error?.code ?? 'rate_limited', attempt, Date.now() - started)
       const refused = new HttpError(response.status, refusalCode(response.status, error) ?? 'remote_error', error?.message ?? `Vercel's API answered ${response.status}`)
       // What a code says more of: why a claim was lost.
       if (typeof error?.reason === 'string' && /^[a-z_]{1,64}$/.test(error.reason)) reasons.set(refused, error.reason)

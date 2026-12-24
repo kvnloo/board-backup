@@ -696,6 +696,42 @@ describe('the embedded CLI', () => {
     }
   })
 
+  it("says a day's uploads are used up, and asks once, when Vercel's API refuses one past its daily cap", async () => {
+    const home = await isolated()
+    vi.stubEnv('VERCEL_AUTH_TOKEN', 'user:u_jb')
+    const api = fakeMessageboard({ slug: 'acme' })
+    await writeFile(join(home, 'log.txt'), 'hello')
+    let code = 'principal_upload_quota_exceeded'
+    let asked = 0
+    const said = 'A caller uploads at most 5 GiB of attachments a day on a team; the limit resets at midnight UTC.'
+    const fetching = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      if (!/\/attachments$/.test(new URL(String(input)).pathname)) return api.fetch(input, init)
+      asked++
+      return Promise.resolve(Response.json({ error: { code, message: said } }, { status: 429 }))
+    })
+    const cwd = process.cwd()
+    process.chdir(home)
+    try {
+      const app = createApp({ appName: 'vercel board' })
+      const post = (...more: string[]) => capture(() => app.run(['post', 'general', 'the log', '--attach', join(home, 'log.txt'), '--scope', 'acme', ...more]))
+      const shown = await post()
+      expect(shown.code).not.toBe(0)
+      expect(shown.stderr).toContain("That's more than you can upload today.")
+      expect(shown.stderr).toContain(said)
+      expect(shown.stderr).toContain('run it again after midnight UTC')
+      expect(shown.stderr).not.toContain('a try a few seconds later')
+      expect(asked).toBe(1)
+      code = 'upload_quota_exceeded'
+      const json = await post('--json')
+      expect(JSON.parse(json.stderr || json.stdout)).toMatchObject({ status: 'error', reason: 'upload_quota_exceeded', message: expect.stringContaining('more than the team can upload today'), data: { error: { message: said } } })
+      expect(asked).toBe(2)
+    } finally {
+      fetching.mockRestore()
+      process.chdir(cwd)
+      await rm(home, { recursive: true, force: true })
+    }
+  })
+
   it("says to attach text over the limit when Vercel's API refuses it, on a post and an edit", async () => {
     const home = await isolated()
     vi.stubEnv('VERCEL_AUTH_TOKEN', 'user:u_jb')
