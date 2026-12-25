@@ -705,7 +705,7 @@ const PlatformUser = ExternalAuthor.extend({ avatar: z.string().nullable().trans
  * Who wrote it on the platform, and the sync key it came through: null for a write a sync callback
  * makes as that user, which syncs out to every platform like one written on the board.
  */
-const Imported = { author: PlatformUser, from: SyncKey.nullable() }
+const Imported = { author: PlatformUser, from: SyncKey.nullable(), userToken: z.string().min(1).optional() }
 
 /**
  * The platform's users a text mentions as `@[<their id>]`. One the board hasn't met becomes known

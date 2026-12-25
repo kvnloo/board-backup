@@ -923,7 +923,7 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
   const tagged = new Map<string, { etag: string; text: string }>()
 
   /** `reads`: a `POST` that changes nothing, as a search is, which goes again as a read does. */
-  type Init = { query?: Record<string, string | readonly string[] | undefined>; body?: unknown; signal?: AbortSignal; version?: 2; reads?: true }
+  type Init = { query?: Record<string, string | readonly string[] | undefined>; headers?: Record<string, string>; body?: unknown; signal?: AbortSignal; version?: 2; reads?: true }
 
   /**
    * A request to the API, as `who`. A path that names the board by its name (`onBoard`) asked nothing
@@ -960,7 +960,7 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
       if (typeof value === 'string') url.searchParams.set(name, value)
       else for (const one of value) url.searchParams.append(name, one)
     }
-    const headers: Record<string, string> = { 'content-type': 'application/json', ...apiProfileHeaders(who.profile), ...(who.can !== undefined ? { 'x-board-can': who.can } : {}) }
+    const headers: Record<string, string> = { 'content-type': 'application/json', ...apiProfileHeaders(who.profile), ...(who.can !== undefined ? { 'x-board-can': who.can } : {}), ...init.headers }
     // The API tags what this caller gets, after its channel access filtered it: the credential is this backend's, so the rest of who asks is in its headers.
     const tag = method === 'GET' && TAGGED.test(path) ? JSON.stringify([url.href, headers]) : null
     const kept = tag === null ? undefined : tagged.get(tag)
@@ -5374,12 +5374,15 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
       const who = whoOf(caller)
       // Through the key it came in by, or for a sync's own write as its user, the user's.
       const key = body.from ?? body.author.id.split(':')[0]!
+      const headers = body.userToken
+        ? { 'x-board-user-token': /^Bearer\s+/i.test(body.userToken) ? body.userToken : `Bearer ${body.userToken}` }
+        : undefined
       const found = await throughKey(
         key,
         () => {
           throw notHeld(key)
         },
-        async () => syncApi<{ message: string | null }>(who, 'POST', await onBoard(who, '/sync/imports'), { body: await importBody(who, body), signal }),
+        async () => syncApi<{ message: string | null }>(who, 'POST', await onBoard(who, '/sync/imports'), { ...(headers ? { headers } : {}), body: await importBody(who, body), signal }),
       ).catch((error: unknown) => {
         if (error instanceof HttpError && error.code === 'newer_message' && body.op === 'post') throw new HttpError(409, 'newer_message', `a message came after ${body.after}`)
         throw error
