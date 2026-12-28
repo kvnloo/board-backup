@@ -110,6 +110,8 @@ describe("vb tasks, with the claim it keeps", () => {
     // It says where a file's text goes instead: stdin, as the result's -.
     expect(filed.stderr).toContain(`Pass the result as an argument, or - to read it from stdin: vb tasks complete ${id} - < result.txt`)
     expect((await vb(['tasks', 'fail', id, '--file', 'why.txt'])).stderr).toContain(`Pass the reason as an argument, or - to read it from stdin: vb tasks fail ${id} - < why.txt`)
+    // --file - was stdin already, so the command has no file to redirect.
+    expect((await vb(['tasks', 'complete', id, '--file', '-'])).stderr).toContain(`or - to read it from stdin: vb tasks complete ${id} -\n`)
     // A path a shell would read as more than a word comes back quoted.
     expect((await vb(['tasks', 'complete', id, '--file', '$(touch pwned).txt'])).stderr).toContain(`vb tasks complete ${id} - < '$(touch pwned).txt'`)
     expect((await vb(['tasks', 'fail', id, 'flaky', '--label', 'step=fix'])).stderr.split('\n')[0]).toBe('error: Unknown option --label for vb tasks fail.')
