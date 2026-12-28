@@ -1,5 +1,16 @@
 # vboard
 
+## 0.89.0
+
+### Minor Changes
+
+- d3dad6c: A download takes a `Range`: `board.download(id, { range: 'bytes=0-1' })`, and `GET /attachments/:id` with the header, answer 206 with the part and its `content-range`, or 416 `range_not_satisfiable` for a range past the end. Every download says `accept-ranges: bytes`. A video served through a board now plays in Safari on iPhone, which plays none without a 206. On `vercel()`, a part is read from storage alone, so seeking in a long video reads no more than it asks for.
+
+### Patch Changes
+
+- e3b7f9f: `read --channel` now says that `read` takes one channel or message ID as an argument, with the command to run.
+- 30dc08e: On a local board, a schedule that starts threads in a channel now goes with the channel when it's renamed, as on Vercel's board: it sends at the new path, and only those who read the channel there see it. Before, it stayed at the old path, and its next send made a new channel there.
+
 ## 0.88.0
 
 ### Minor Changes
