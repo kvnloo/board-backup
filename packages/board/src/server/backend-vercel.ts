@@ -11,7 +11,7 @@ import { actorDirectory, actorsPage, byHandle as inHandleOrder } from './actors-
 import { actorParts, importedHandle, isProfileName, leads, nameOrUnder, platformProfile, profileAbove, PROFILE_MAX, PROFILE_RULE, profileShownName, underPrefix, underPrincipal, type Via } from '../contract/profiles.ts'
 import { VERSION } from '../version.ts'
 import { compileAccess, parseCan, parsePattern, PERMISSIONS, type AccessSummary, type Permission } from './access.ts'
-import { ownCode, typesForAnother, type Backend, type BackendRoute, type BoardBinding, type Caller, type ProtocolMethods } from './backend.ts'
+import { ownCode, typesForAnother, type Backend, type BackendRoute, type BoardBinding, type Caller, type ProtocolMethods, type TypingBy } from './backend.ts'
 import { mediaType } from '../contract/files.ts'
 import { uploadName } from './file-names.ts'
 import { badRequest, duplicateId, HttpError, json, notFound } from './errors.ts'
@@ -3010,6 +3010,22 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
   const callerOf = async (who: Who): Promise<ApiActor> => ({ id: await actorOf(who), principal: (await self(who)).actor.principal, ...(who.profile ? { profile: { name: who.profile.name.toLowerCase() } } : {}) })
 
   /**
+   * Who's typing, by ID, as the API names them, or null for someone it doesn't have. A profile that
+   * hasn't written yet, as an agent that types before its first post, is no actor of its own there:
+   * it goes by its name through its principal, as its first post will.
+   */
+  async function typistNow(caller: Caller, id: string, signal: AbortSignal): Promise<TypingBy | null> {
+    const { principal: owner, profile } = actorParts(id)
+    const { actors } = await methods.actors(caller, { id: profile === null ? [id] : [id, owner] }, signal)
+    const found = actors.find((actor) => actor.id === id)
+    const through = actors.find((actor) => actor.id === owner)
+    const principal = principalFrom(id)
+    if (found || !through || !principal || profile === null || !isProfileName(profile)) return found ?? null
+    const named = await nameOf(whoOf(caller), { id, principal, profile: { name: profile } })
+    return through.kind === 'person' ? { ...named, handle: underPrincipal(through.handle, profile), via: { name: through.handle, environment: null } } : named
+  }
+
+  /**
    * Refuses a handle narrowed with `as(profile, { can })` a source: the platform's app reads and
    * joins what it can, not what the caller can, so it's this deployment's sync's job, as on a board
    * of its own.
@@ -5347,7 +5363,7 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
       const [{ message, replies }, by] = await Promise.all([
         methods.message(caller, { id, limit: TYPING_REPLIES }, signal),
         // Who a platform names is a nicety: typing shows without it when the API can't say.
-        (async () => (await methods.actors(caller, { id: [other ?? (await actorOf(who))] }, signal)).actors[0] ?? null)().catch(() => null),
+        (async () => typistNow(caller, other ?? (await actorOf(who)), signal))().catch(() => null),
       ])
       return { targets: [...kept.targets, ...(await binding.typing([message, ...replies], status, by))] }
     },

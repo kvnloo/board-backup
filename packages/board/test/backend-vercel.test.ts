@@ -5305,10 +5305,17 @@ describe('vercel()', () => {
     expect(await pong.typing(root.id, 'on it', { for: 'vercel:user:u_jb+fixer/812' })).toEqual(['slack:C1:300'])
     expect(await pong.typing(root.id, 'on it', { for: 'vercel:user:u_jb' })).toEqual(['slack:C1:300'])
     expect(await pong.typing(root.id, 'on it')).toEqual(['slack:C1:300'])
+    // Agents that type before they've ever posted, a person's and the project's own, and someone the board never met.
+    for (const actor of ['vercel:user:u_jb+scout/9', 'vercel:project:prj_pong:production+scout', 'vercel:user:u_nobody', 'vercel:user:u_nobody+scout'])
+      expect(await pong.typing(root.id, 'on it', { for: actor })).toEqual(['slack:C1:300'])
     expect(statuses.map(({ username, icon_url }) => [username, icon_url])).toEqual([
       ['fixer via julian', 'https://vercel.com/api/www/avatar?u=julian&s=64&format=png'],
       ['Ada Lovelace', 'https://vercel.com/api/www/avatar?u=julian&s=64&format=png'],
       ['pong', undefined],
+      ['scout via julian', 'https://vercel.com/api/www/avatar?u=julian&s=64&format=png'],
+      ['scout via pong', undefined],
+      [undefined, undefined],
+      [undefined, undefined],
     ])
   })
 
