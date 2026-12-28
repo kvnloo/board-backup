@@ -1,4 +1,5 @@
-import { chmod, mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises'
+import { execFileSync } from 'node:child_process'
+import { chmod, mkdtemp, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -82,6 +83,43 @@ describe('local()', () => {
     const again = local({ dir })
     expect((await board({ backend: again }).channel('dev').messages()).messages.map((m) => m.text)).toEqual(['rotate the keys'])
     expect(await modes()).toEqual(ownerOnly)
+    await Promise.all([first.close(), again.close()])
+  })
+
+  it.skipIf(process.platform === 'win32').each([
+    ['local.db', 'file'],
+    ['local.db-wal', 'folder'],
+    ['local.db-shm', 'folder'],
+  ])("opens no board through a link at %s, and leaves the %s it points to as it was", async (name, kind) => {
+    const dir = await scratch()
+    // What another account that can write the board's directory links to: something of whoever opens the board.
+    const outside = await scratch()
+    const target = kind === 'file' ? join(outside, 'notes') : outside
+    if (kind === 'file') await writeFile(target, 'mine')
+    await chmod(target, 0o755)
+    await symlink(target, join(dir, name))
+
+    const backend = local({ dir })
+    const opened = await board({ backend }).post('dev', 'rotate the keys').then(() => 'opened', (error: { code?: string }) => error.code)
+    expect(((await stat(target)).mode & 0o777).toString(8)).toBe('755')
+    expect(opened).toBe('no_store')
+    await backend.close()
+  })
+
+  it.skipIf(process.platform === 'win32')("keeps SQLite's hold on a board's file when the board opens again in the same process", async () => {
+    const dir = await scratch()
+    const first = local({ dir })
+    const team = board({ backend: first })
+    await team.post('dev', 'rotate the keys')
+    const again = local({ dir })
+    const reloaded = board({ backend: again })
+    await reloaded.channel('dev').messages()
+
+    // Another process asks for the file to itself, which SQLite refuses while this one holds its lock on it.
+    const take = "const db = new (require('node:sqlite').DatabaseSync)(process.argv[1]); db.exec('pragma locking_mode = exclusive'); try { db.exec('select count(*) from sqlite_master'); console.log('taken') } catch (error) { console.log(error.errcode === 5 ? 'busy' : error.message) }"
+    expect(execFileSync(process.execPath, ['--no-warnings', '-e', take, join(dir, 'local.db')], { encoding: 'utf8' }).trim()).toBe('busy')
+    await team.post('dev', 'and the certs')
+    expect((await reloaded.channel('dev').messages()).messages.map((m) => m.text)).toEqual(['rotate the keys', 'and the certs'])
     await Promise.all([first.close(), again.close()])
   })
 
