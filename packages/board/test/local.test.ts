@@ -1,4 +1,4 @@
-import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -67,6 +67,22 @@ describe('local()', () => {
     expect((await again.team.channel('dev').messages()).messages.map((m) => m.text)).toEqual(['rotate the keys'])
     expect(await (await again.team.download(posted.attachments[0]!.id)).text()).toBe('pixels')
     await again.backend.close()
+  })
+
+  it.skipIf(process.platform === 'win32')("keeps a board's file, and what SQLite writes beside it, for its owner alone", async () => {
+    const dir = await scratch()
+    const modes = async () => Object.fromEntries(await Promise.all((await readdir(dir)).map(async (name) => [name, ((await stat(join(dir, name))).mode & 0o777).toString(8)])))
+    const ownerOnly = { 'local.db': '600', 'local.db-shm': '600', 'local.db-wal': '600' }
+    const first = local({ dir })
+    await board({ backend: first }).post('dev', 'rotate the keys')
+    expect(await modes()).toEqual(ownerOnly)
+
+    // A board whose files anyone on the machine can read, opened again.
+    for (const name of Object.keys(ownerOnly)) await chmod(join(dir, name), 0o644)
+    const again = local({ dir })
+    expect((await board({ backend: again }).channel('dev').messages()).messages.map((m) => m.text)).toEqual(['rotate the keys'])
+    expect(await modes()).toEqual(ownerOnly)
+    await Promise.all([first.close(), again.close()])
   })
 
   it("names a file for any other name so that none is another's or the default board's", async () => {
