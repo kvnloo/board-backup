@@ -1,4 +1,4 @@
-import { chmod, mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -96,6 +96,21 @@ describe('local()', () => {
     expect(await (await board({ backend: again }).download(posted.attachments[0]!.id)).text()).toBe('pixels')
     expect(((await stat(files)).mode & 0o777).toString(8)).toBe('700')
     await Promise.all([first.close(), again.close()])
+  })
+
+  it.skipIf(process.platform === 'win32')("opens no board through a link at its files folder, and leaves the folder it points to as it was", async () => {
+    const dir = await scratch()
+    // What another account that can write the board's directory links to: a folder of whoever opens the board.
+    const outside = join(await scratch(), 'mine')
+    await mkdir(outside)
+    await chmod(outside, 0o755)
+    await symlink(outside, join(dir, 'local'))
+
+    const backend = local({ dir })
+    const opened = await board({ backend }).post('dev', 'rotate the keys').then(() => 'opened', (error: { code?: string }) => error.code)
+    expect(((await stat(outside)).mode & 0o777).toString(8)).toBe('755')
+    expect(opened).toBe('no_store')
+    await backend.close()
   })
 
   it("names a file for any other name so that none is another's or the default board's", async () => {
