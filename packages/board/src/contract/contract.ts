@@ -264,6 +264,11 @@ export const schedulesContract = contract({
     'schedule.takeover': z.object({ deployment: z.string().min(1) }),
     /** (server) Deployment `deployment` armed every pending send created through log index `through`. */
     'schedule.takeover.armed': z.object({ deployment: z.string().min(1), through: z.number().int().nonnegative() }),
+    /**
+     * (server) The board renamed a channel, at event `index` of its own log, in the same write as
+     * this: each schedule that starts threads in `from` starts them in `to` from here on.
+     */
+    'channel.renamed': z.object({ from: ChannelPath, to: ChannelPath, index: z.number().int().positive() }),
   },
 })
 

@@ -2,6 +2,8 @@ import { createServer } from 'experimental-a2/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { SCHEDULES_SESSION, schedulesContract } from '../src/contract/contract.ts'
 import { memory } from '../src/store/memory.ts'
+import { sqlTables } from '../src/store/sql.ts'
+import { sqliteDb } from '../src/store/sqlite-db.ts'
 import type { Middleware } from '../src/server/middleware.ts'
 import { caller, personToken, testBoard } from './harness.ts'
 import { fakeQueue } from './queue.ts'
@@ -163,6 +165,114 @@ describe('scheduled messages', () => {
     await advance(HOUR)
     const { body } = await julian('GET', '/messages?channel=standup')
     expect(body.messages).toMatchObject([{ text: 'standup time', re: null, labels: { kind: 'standup' } }])
+  })
+
+  it('start their threads in a channel at the path it has now, however often it is renamed', async () => {
+    const { julian, advance } = await setup()
+    const rename = async (from: string, to: string) => expect((await julian('POST', '/channels/rename', { from, to })).status).toBe(200)
+    /** Each thread's channel and text, on the whole board, but for the one it starts with. */
+    const threads = async () =>
+      (await julian('GET', '/threads')).body.threads
+        .map(({ message }: { message: { channel: string; text: string } }) => [message.channel, message.text])
+        .filter(([channel]: string[]) => channel !== 'dev')
+        .sort()
+    await julian('POST', '/channels', { path: 'standup' })
+    await julian('POST', '/schedules', { channel: 'standup', text: 'daily', every: '1h' })
+    await advance(HOUR)
+    expect(await threads()).toEqual([['standup', 'daily']])
+
+    await rename('standup', 'team/standup')
+    await rename('team/standup', 'team/daily')
+    // What's scheduled at the path once it's free is for whatever is there, not for the channel that left it.
+    await julian('POST', '/schedules', { channel: 'standup', text: 'the new standup', in: '1h' })
+    await advance(HOUR)
+    expect(await threads()).toEqual([['standup', 'the new standup'], ['team/daily', 'daily'], ['team/daily', 'daily']])
+    expect((await julian('GET', '/schedules')).body.schedules.map((schedule: { channel: string; sent: number }) => [schedule.channel, schedule.sent])).toEqual([['team/daily', 2]])
+  })
+
+  it("stay as private as their channel when it's renamed: pending, done, and canceled ones", async () => {
+    const { board, julian, pi, advance } = await setup()
+    await board.createGrant({ principals: [{ kind: 'user', userId: 'u_julian' }], can: { 'security/': 'all' } })
+    await board.createGrant({ principals: [{ kind: 'everyone' }], can: { 'security/': [] } })
+    await julian('POST', '/schedules', { channel: 'security', text: 'rotated the key', in: '1h' })
+    const { schedule } = (await julian('POST', '/schedules', { channel: 'security', text: 'the key is hunter2', in: '2h' })).body
+    await julian('POST', '/schedules', { channel: 'security', text: 'rotate it again', in: '3h' })
+    await advance(HOUR)
+    await julian('POST', `/schedules/${schedule.id}/cancel`)
+    expect((await julian('POST', '/channels/rename', { from: 'security', to: 'vault' })).status).toBe(200)
+
+    expect((await julian('GET', '/schedules?all=1')).body.schedules.map((each: { channel: string; state: string }) => [each.channel, each.state])).toEqual([
+      ['vault', 'done'],
+      ['vault', 'canceled'],
+      ['vault', 'pending'],
+    ])
+    // The old path is open now, and says nothing of what was scheduled there.
+    expect((await pi('GET', '/schedules?all=1')).body.schedules).toEqual([])
+    expect((await pi('POST', `/schedules/${schedule.id}/cancel`)).status).toBe(404)
+    // The send lands in the channel, as closed as it is.
+    await advance(2 * HOUR)
+    expect((await julian('GET', '/messages?channel=vault')).body.messages.map((message: { text: string }) => message.text)).toEqual(['rotated the key', 'rotate it again'])
+    expect((await pi('GET', '/threads')).body.threads.map((thread: { message: { channel: string } }) => thread.message.channel)).toEqual(['dev'])
+  })
+
+  /**
+   * A private channel at `security` with a schedule in it an hour out, on two instances of one board, as two of a
+   * deployment's are. `stage.between` runs once in the first one's next call: after it read the
+   * grants, before it reads the schedules.
+   */
+  async function twoInstances() {
+    const shared = memory().log
+    const db = sqliteDb(':memory:')
+    const stage: { between?: (() => Promise<unknown>) | undefined } = {}
+    let granted = false
+    const log = new Proxy(shared, {
+      get(target, key) {
+        const value: unknown = Reflect.get(target, key, target)
+        if (typeof value !== 'function') return value
+        if (key !== 'read') return value.bind(target)
+        return async (session: string, ...rest: unknown[]) => {
+          const { between } = stage
+          if (between && granted && session === `board-schedules\u001f${SCHEDULES_SESSION}`) {
+            stage.between = undefined
+            await between()
+          }
+          const read = await value.call(target, session, ...rest)
+          if (session === 'board-access\u001faccess') granted = stage.between !== undefined
+          return read
+        }
+      },
+    })
+    const queue = fakeQueue()
+    const here = testBoard({ store: { log, tables: sqlTables(db), close: async () => {} }, scheduler: queue.scheduler })
+    const there = testBoard({ store: { log: shared, tables: sqlTables(db), close: async () => {} } })
+    const julian = fresh(here.fetch, 'u_julian', {})
+    const pi = fresh(here.fetch, 'u_pi', {})
+    await here.createGrant({ principals: [{ kind: 'user', userId: 'u_julian' }], can: { '*': [], 'security/': 'all' } })
+    await here.createGrant({ principals: [{ kind: 'everyone' }], can: { 'security/': [] } })
+    await julian('POST', '/schedules', { channel: 'security', text: 'the key is hunter2', in: '1h' })
+    await julian('POST', '/channels', { path: 'security' })
+    return { queue, julian, pi, stage, rename: () => there.renameChannel('security', 'vault') }
+  }
+
+  it("show nothing to a caller by grants from before their channel's rename", async () => {
+    const { julian, pi, stage, rename } = await twoInstances()
+    // Where it went is closed by the rename itself, which the grants read before it don't have.
+    stage.between = rename
+    expect((await pi('GET', '/schedules')).body.schedules).toEqual([])
+    expect(stage.between).toBeUndefined()
+    expect((await julian('GET', '/schedules')).body.schedules).toMatchObject([{ channel: 'vault', text: 'the key is hunter2' }])
+  })
+
+  it('send where their channel went when it is renamed as they are due, and are not taken for revoked', async () => {
+    const { queue, julian, stage, rename } = await twoInstances()
+    await vi.waitFor(() => expect(queue.timers).toHaveLength(1))
+    vi.setSystemTime(T0 + HOUR)
+    // Its creator may post in the channel alone: at the path it left, he no longer can.
+    stage.between = rename
+    await queue.fire()
+    await vi.waitFor(() => expect(stage.between).toBeUndefined())
+    await vi.waitFor(async () => expect((await julian('GET', '/schedules?all=1')).body.schedules).toMatchObject([{ channel: 'vault', state: 'done', sent: 1 }]))
+    expect((await julian('GET', '/channels')).body.channels.map((channel: { path: string }) => channel.path)).toEqual(['vault'])
   })
 
   it('keep sending after a deploy: a timer an earlier deployment armed goes only to it', async () => {

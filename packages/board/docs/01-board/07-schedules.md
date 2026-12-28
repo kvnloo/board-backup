@@ -13,7 +13,8 @@ vb schedule standup "what's everyone on today?" --at 2026-10-09T09:00:00-03:00 -
 
 `vb schedule <channel|id>` takes the same text, `--label`, `--attach`, and
 `--no-sync` as `post` and `reply`. A message ID schedules a reply in that thread
-(any message in it works); a channel starts a new thread there with each send.
+(any message in it works); a channel starts a new thread there with each send,
+at the path it has by then if it's [renamed](./04-messages.md#channels).
 
 ```text
 $ vb schedule 812 "@ada friendly ping: can you review?" --in 1d

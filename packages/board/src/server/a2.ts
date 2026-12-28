@@ -324,14 +324,14 @@ function build(options: A2Options, binding: BoardBinding) {
   const writes: WriteContext = {
     session,
     reads,
-    // The board's grants, made below, are a session of their own in the same log: a rename moves
-    // the channel and its grants' lines in one write to both.
+    // The board's grants, made below, and its schedules are each a session of their own in the same
+    // log: a rename moves the channel, its grants' lines, and its schedules in one write to all three.
     grants: {
       rename: async (identity, rename, index, events) => {
         // The rename is its batch's last event, and a batch takes the indexes right after the head.
         const at = index + events.length
         const lines = await access.renameLines(identity, rename, at)
-        const [, rows] = await appendTogether(lines, { server, sessionId: BOARD_SESSION, ifLastIndex: index, events })
+        const [, , rows] = await appendTogether(lines, schedules.renamed(rename.from, rename.to, at), { server, sessionId: BOARD_SESSION, ifLastIndex: index, events })
         renames.saw(at)
         return rows
       },

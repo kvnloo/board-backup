@@ -41,8 +41,8 @@ export type WriteContext = {
   /**
    * The board's grants, as a rename keeps a channel's access through them: `rename` appends
    * `events`, which move the channel, only while the board's last index is `index`, with the
-   * grants' lines for its new path in the same write. A board without them renames the channel
-   * alone.
+   * grants' lines for its new path, and the schedules that start threads in it, in the same write.
+   * A board without them renames the channel alone.
    */
   grants?: {
     rename(identity: Identity, rename: Renaming, index: number, events: Events): ReturnType<BoardSession['append']>

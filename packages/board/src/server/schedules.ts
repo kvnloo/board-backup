@@ -34,7 +34,7 @@ const EARLY_MS = 1000
 
 export type Schedule = {
   id: number
-  /** The path it was made under. One that replies is where its thread is now, which `placed` says. */
+  /** Where it starts threads now: a rename of the channel moves it. One that replies has the path it was made under, and is where its thread is now, which `placed` says. */
   channel: string
   re: number | null
   text: string
@@ -64,9 +64,11 @@ export type Schedule = {
 /**
  * `takeover`: the Vercel deployment that sends, the last to take over, its event's index, and the log
  * index through which it has armed every pending send (`armed`, null until it has); null before any has.
+ * `renamed`: the board's newest rename these have, by its index in the board's log, 0 before any.
  */
 export type SchedulesState = {
   byId: Record<string, Schedule>
+  renamed: number
   takeover: { deployment: string; index: number; armed?: number | null } | null
 }
 
@@ -145,6 +147,10 @@ export function foldSchedules(state: SchedulesState, event: ScheduleEvent): Sche
       if (state.takeover?.deployment === event.payload.deployment && event.payload.through > (state.takeover.armed ?? -1))
         state.takeover.armed = event.payload.through
       return state
+    case 'channel.renamed':
+      for (const schedule of Object.values(state.byId)) if (schedule.re === null && schedule.channel === event.payload.from) schedule.channel = event.payload.to
+      state.renamed = Math.max(state.renamed, event.payload.index)
+      return state
     default:
       return state
   }
@@ -152,9 +158,9 @@ export function foldSchedules(state: SchedulesState, event: ScheduleEvent): Sche
 
 export const schedulesReducer = reducer({
   contract: schedulesContract,
-  // v3 folds `schedule.updated`: a snapshot an older deployment made may have passed one by.
-  name: 'board.schedules.v3',
-  initialState: { byId: {}, takeover: null } as SchedulesState,
+  // v4 folds `channel.renamed`, as v3 did `schedule.updated`: a snapshot an older deployment made may have passed one by.
+  name: 'board.schedules.v4',
+  initialState: { byId: {}, renamed: 0, takeover: null } as SchedulesState,
 })
   .fold(foldSchedules)
 
@@ -271,10 +277,21 @@ export function createSchedules(options: { store?: A2Store | undefined; schedule
     await session.append({ ...event, id: await idempotentId('board-schedule-record', ...key) })
   }
 
+  /**
+   * The schedules as they are now. A read tells of the newest rename they have, so an access from
+   * before it isn't asked of the path a channel has since.
+   */
+  async function latest(): Promise<SchedulesState> {
+    if (!writes) throw new Error('schedules used before the board bound them')
+    const { state } = await session.state(schedulesReducer, { through: 'latest' })
+    writes.reads.renames.saw(state.renamed)
+    return state
+  }
+
   async function due(ctx: ConsumerContext<ScheduleEvents, 'schedule.due'>) {
     if (!writes || !accessNow || !send) throw new Error('schedules used before the board bound them')
     const { id, n, at } = ctx.event.payload
-    const { state } = await session.state(schedulesReducer, { through: 'latest' })
+    const state = await latest()
     const schedule = state.byId[id]
     // A later deployment armed this send itself when it took over, and decides it under the rules as they are now.
     // The one that sends runs any timer that reaches it, whoever armed it: a scheduler that delivers to one URL brings them all here.
@@ -296,18 +313,24 @@ export function createSchedules(options: { store?: A2Store | undefined; schedule
       }
     }
     // Each send has its creator's access under the rules as they are now, never what it had then.
-    const access = await accessNow(schedule.as.principal)
-    const target = schedule.re === null ? { channel: schedule.channel } : { re: schedule.re }
+    // They and the path it starts its thread at are of one moment: asked again when a rename lands between the two.
+    let access: Access | null
+    let channel: string
+    do {
+      access = await accessNow(schedule.as.principal)
+      channel = (await latest()).byId[id]!.channel
+    } while (access && writes.reads.renames.stale(access))
+    const target = schedule.re === null ? { channel } : { re: schedule.re }
     const proofs = access && (await authorizePost(writes, access, { ...target, labels: schedule.labels }).catch(refused))
     if (!access || !proofs) {
-      console.info(`[board] schedule s${id}'s creator can no longer post it in ${schedule.re === null ? schedule.channel : 'its thread'}`)
+      console.info(`[board] schedule s${id}'s creator can no longer post it in ${schedule.re === null ? channel : 'its thread'}`)
       await record({ type: 'schedule.canceled', payload: { id, by: SYSTEM.author, reason: 'revoked' } }, 'ended', String(id))
       return
     }
     // A retry after the post landed gets the same event ID, so the board hands back the message it already posted.
     // The send is marked as the schedule's, and a handle that's ambiguous since it was checked stays plain text.
     const input = {
-      ...(schedule.re === null ? { channel: schedule.channel } : { re: ref(schedule.re) }),
+      ...(schedule.re === null ? { channel } : { re: ref(schedule.re) }),
       id: await idempotentId('board-schedule', String(id), String(n)),
       text: schedule.text,
       labels: schedule.labels,
@@ -459,9 +482,8 @@ export function createSchedules(options: { store?: A2Store | undefined; schedule
   }
 
   /**
-   * Each schedule with the channel it is in now. One that replies is where its thread is, and a
-   * rename moves a thread: who sees it and who cancels it is asked of that path, not of the one it
-   * was made under. One that starts threads names a path, and keeps it.
+   * Each schedule with the channel it is in now: who sees it and who cancels it is asked of that
+   * path. One that replies is where its thread is. One that starts threads says its own already.
    */
   async function placed(schedules: Schedule[]): Promise<Schedule[]> {
     if (!writes) throw new Error('schedules used before the board bound them')
@@ -473,10 +495,7 @@ export function createSchedules(options: { store?: A2Store | undefined; schedule
   /** `visible`: which schedules the caller may see, each with the channel it is in now. */
   async function list(query: SchedulesQueryOutput & { root?: number }, visible: (schedule: Schedule) => boolean = () => true) {
     if (!writes) throw new Error('schedules used before the board bound them')
-    const [{ state }, { state: actors }] = await Promise.all([
-      session.state(schedulesReducer),
-      writes.session.state(actorsReducer),
-    ])
+    const [state, { state: actors }] = await Promise.all([latest(), writes.session.state(actorsReducer)])
     const made = query.by === undefined ? null : nameOrUnder(query.by)
     const asked = Object.values(state.byId)
       .filter((s) => (query.all ? true : s.next !== null))
@@ -492,6 +511,12 @@ export function createSchedules(options: { store?: A2Store | undefined; schedule
   return {
     server,
     session,
+    /** The schedules' part of a channel's rename, at `index` of the board's log, for `appendTogether` to write with the rename itself. */
+    renamed: (from: string, to: string, index: number) => ({
+      server,
+      sessionId: SCHEDULES_SESSION,
+      events: [{ type: 'channel.renamed' as const, payload: { from, to, index } }],
+    }),
     catchUp,
     bind: (binding: { writes: WriteContext; accessNow: AccessNow; send: Send }) => {
       writes = binding.writes
@@ -556,7 +581,7 @@ export function createSchedules(options: { store?: A2Store | undefined; schedule
       const created = state.byId[row!.index]!
       if (created.next !== null) await arm('first', created.id, created.sent, created.next)
       const { state: actors } = await writes.session.state(actorsReducer)
-      return { schedule: scheduleView(created, actors) }
+      return { schedule: scheduleView({ ...created, channel: channel! }, actors) }
     },
 
     /**
@@ -567,7 +592,7 @@ export function createSchedules(options: { store?: A2Store | undefined; schedule
     async update(identity: Identity, id: number, body: UpdateScheduleBodyOutput): Promise<{ schedule: ScheduleView }> {
       if (!writes) throw new Error('schedules used before the board bound them')
       if (!options.scheduler) throw new HttpError(501, 'no_scheduler', "this board has no scheduler, so it can't send later")
-      const { state } = await session.state(schedulesReducer)
+      const state = await latest()
       const missing = () => notFound(`schedule not found: s${id}`, 'schedule_not_found')
       if (!state.byId[id]) throw missing()
       const [schedule] = await placed([state.byId[id]])
@@ -610,7 +635,7 @@ export function createSchedules(options: { store?: A2Store | undefined; schedule
      */
     async cancel(identity: Identity, id: number): Promise<{ schedule: ScheduleView; canceled: boolean }> {
       if (!writes) throw new Error('schedules used before the board bound them')
-      const { state } = await session.state(schedulesReducer)
+      const state = await latest()
       const missing = () => notFound(`schedule not found: s${id}`, 'schedule_not_found')
       if (!state.byId[id]) throw missing()
       const [schedule] = await placed([state.byId[id]])

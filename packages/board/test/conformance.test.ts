@@ -637,6 +637,7 @@ describe('the conformance kit', () => {
       ['schedules', 'skipped', "not kept here: this board has no scheduler, so it can't send later"],
       ['schedules', 'skipped', "not kept here: this board has no scheduler, so it can't send later"],
       ['schedules', 'skipped', "not kept here: this board has no scheduler, so it can't send later"],
+      ['schedules', 'skipped', "not kept here: this board has no scheduler, so it can't send later"],
       ['grants', 'skipped', NO_ROLES[1]],
       ['grants', 'skipped', NO_APPS[1]],
       ['grants', 'skipped', LOCKED_OUT[1]],
@@ -1032,6 +1033,7 @@ describe('the conformance kit', () => {
       ['schedules', 'schedules a reply, lists it, and cancels it'],
       ['schedules', 'keeps noSync on a schedule, so its sends stay off every platform'],
       ['schedules', 'updates a pending schedule cadence in place, and refuses to update a canceled one'],
+      ['schedules', 'moves a schedule that starts threads in a channel with it, when the channel is renamed'],
     ])
   })
 

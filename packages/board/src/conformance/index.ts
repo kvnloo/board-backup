@@ -1733,6 +1733,29 @@ const CHECKS: Check[] = [
     },
   },
   {
+    group: 'schedules',
+    // The core rename check's two paths, there and back.
+    name: 'moves a schedule that starts threads in a channel with it, when the channel is renamed',
+    run: async (ctx) => {
+      needRoot(ctx)
+      const from = `${ctx.channel}/rename`
+      const to = `${ctx.channel}/renamed`
+      await ctx.board.createChannel(from)
+      const schedule = await ctx.board.schedule(from, { text: 'conformance: a thread later, in a channel renamed by then', noSync: true, in: '1d' })
+      try {
+        same(schedule.channel, from, "the schedule's channel")
+        await ctx.board.renameChannel(from, to)
+        const listed = async (channel: string) => (await ctx.board.schedules({ channel })).find((s) => s.id === schedule.id)?.channel
+        same(await listed(to), to, `the schedule's channel, listed in ${to}`)
+        same(await listed(from), undefined, `the schedule listed in ${from}, which names no channel now`)
+      } finally {
+        await ctx.board.cancelSchedule(schedule.id).catch(() => {})
+        // Back, whatever failed: the next run starts from `from`.
+        await ctx.board.renameChannel(to, from).catch(() => {})
+      }
+    },
+  },
+  {
     group: 'tasks',
     name: 'starts a thread as a task, or makes one of a thread that was there: it reads as its thread, and board.task finds it',
     run: async (ctx) => {

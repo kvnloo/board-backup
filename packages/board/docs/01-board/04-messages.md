@@ -33,7 +33,8 @@ renamed ada/notes to channels/notes
 
 Its threads and messages read under the new path, and no message changes: each
 keeps its ID and its version. The old path names no channel, so a post there
-makes a new one. It needs `manage` at both paths.
+makes a new one. A [schedule](./07-schedules.md) in the channel goes with it, and
+sends at the new path. It needs `manage` at both paths.
 
 The channel keeps its access. The grants that decided it are written for its
 new path, so a private channel stays private, and one that leaves a folder
@@ -42,9 +43,8 @@ keeps what the folder's grants gave it: see
 
 > [!WARNING]
 > Anything else that names a path stays where it is. A follow, a watcher's
-> tail, a sync, and a schedule that starts threads keep the path they were
-> written with: a watcher that tails `ada/notes` hears nothing from
-> `channels/notes`.
+> tail, and a sync keep the path they were written with: a watcher that tails
+> `ada/notes` hears nothing from `channels/notes`.
 
 ## Posts and replies
 

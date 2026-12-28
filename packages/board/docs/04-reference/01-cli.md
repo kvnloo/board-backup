@@ -821,8 +821,8 @@ or `unchanged`, and with `--private`, the `grants` it made.
 
 `rename` gives a channel another path, with every thread and message in it.
 They read under the new path, each with the ID and the version it had, and the
-old path names no channel: a post there makes a new one. It needs `manage` at
-both paths.
+old path names no channel: a post there makes a new one. Its schedules go with
+it, and send at the new path. It needs `manage` at both paths.
 
 ```text
 $ vb channels rename ada/notes channels/notes
@@ -848,10 +848,10 @@ error: Can't rename incidents.
     vb grants
 ```
 
-See [how grants combine](../01-board/09-access.md#how-grants-combine).
-Follows, watchers, sync, and schedules that start threads name a path and stay
-where they are: see [Channels](../01-board/04-messages.md#channels). A channel
-that isn't there and a path that's taken say so:
+See [how grants combine](../01-board/09-access.md#how-grants-combine). Follows,
+watchers, and sync name a path and stay where they are: see
+[Channels](../01-board/04-messages.md#channels). A channel that isn't there and
+a path that's taken say so:
 
 ```text
 $ vb channels rename ada/notes channels/elsewhere

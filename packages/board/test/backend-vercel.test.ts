@@ -143,6 +143,7 @@ describe('vercel()', () => {
       'schedules: schedules a reply, lists it, and cancels it': 'passed',
       'schedules: keeps noSync on a schedule, so its sends stay off every platform': 'passed',
       'schedules: updates a pending schedule cadence in place, and refuses to update a canceled one': 'skipped',
+      'schedules: moves a schedule that starts threads in a channel with it, when the channel is renamed': 'passed',
       // Tasks are the API's threads': vercel() maps each task method onto their routes.
       'tasks: starts a thread as a task, or makes one of a thread that was there: it reads as its thread, and board.task finds it': 'passed',
       'tasks: makes a task once for a client ID, and none under an ID a reply or a plain thread landed with': 'passed',

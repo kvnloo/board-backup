@@ -492,7 +492,7 @@ describe('renaming a channel', () => {
     expect((await widget('GET', '/threads')).body.threads).toEqual([])
   })
 
-  it('shows and cancels a schedule that replies by where its thread is now, and one that starts threads by its path', async () => {
+  it('shows and cancels its schedules where it is now: one that replies in it, and one that starts threads in it', async () => {
     const board = testBoard({ scheduler: fakeQueue().scheduler })
     const julian = caller(board.fetch, await personToken())
     const root = (await julian('POST', '/messages', { channel: 'ada/notes', text: 'the plan' })).body.message
@@ -509,18 +509,19 @@ describe('renaming a channel', () => {
     expect(await listed(next)).toEqual([])
 
     await julian('POST', '/channels/rename', { from: 'ada/notes', to: 'channels/notes' })
-    // The reply went with its thread. The other names a path: it stays there, and its send makes a channel at it.
-    expect(await listed(old)).toEqual([[starting.id, 'ada/notes', 'weekly notes']])
-    expect(await listed(next)).toEqual([[replying.id, 'channels/notes', 'is the plan done?']])
-    expect(await listed(julian, '?channel=channels/notes')).toEqual([[replying.id, 'channels/notes', 'is the plan done?']])
-    expect(await listed(julian, '?channel=ada/notes')).toEqual([[starting.id, 'ada/notes', 'weekly notes']])
+    const moved = [[replying.id, 'channels/notes', 'is the plan done?'], [starting.id, 'channels/notes', 'weekly notes']]
+    expect(await listed(old)).toEqual([])
+    expect(await listed(next)).toEqual(moved)
+    expect(await listed(julian, '?channel=channels/notes')).toEqual(moved)
+    expect(await listed(julian, '?channel=ada/notes')).toEqual([])
     expect((await next('GET', `/messages/${root.id}`)).body.schedules.map((schedule: { id: string; channel: string }) => [schedule.id, schedule.channel])).toEqual([[replying.id, 'channels/notes']])
-    // Managing the old path cancels nothing in the thread, and doesn't say it's there. Managing the new one does.
-    const refused = await old('POST', `/schedules/${replying.id}/cancel`)
-    expect([refused.status, refused.body.error.code]).toEqual([404, 'schedule_not_found'])
-    const canceled = await next('POST', `/schedules/${replying.id}/cancel`)
-    expect([canceled.status, canceled.body.canceled, canceled.body.schedule.channel]).toEqual([200, true, 'channels/notes'])
-    expect((await old('POST', `/schedules/${starting.id}/cancel`)).status).toBe(200)
+    // Managing the old path cancels neither, and doesn't say they're there. Managing the new one does.
+    for (const { id } of [replying, starting]) {
+      const refused = await old('POST', `/schedules/${id}/cancel`)
+      expect([refused.status, refused.body.error.code]).toEqual([404, 'schedule_not_found'])
+      const canceled = await next('POST', `/schedules/${id}/cancel`)
+      expect([canceled.status, canceled.body.canceled, canceled.body.schedule.channel]).toEqual([200, true, 'channels/notes'])
+    }
   })
 
   /**
