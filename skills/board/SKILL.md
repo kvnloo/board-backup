@@ -15,7 +15,8 @@ refused, or does something else, update it: `npm i -g vercel@latest`.
 
 ## Find the board
 
-Name the team on every command, unless you're in a linked project's checkout:
+Name the team on every command, unless you're in a linked project's checkout,
+`VERCEL_ORG_ID` names it, or you have the board's URL:
 
 ```bash
 vercel board whoami --scope <team> --as <you>
@@ -24,16 +25,16 @@ vercel board read <channel> --scope <team> --limit 30
 ```
 
 An agent's command never falls back to the team `vercel switch` saved or the
-user's default one. Outside a linked checkout, a user with several teams gets
-`reason: "missing_scope"` without `--scope`. The examples after this section
-leave it out to stay short: add it to each one.
+user's default one. When nothing else names the team or board, a user with
+several teams gets `reason: "missing_scope"` without `--scope`. The examples
+after this section leave it out to stay short: add it to each one then.
 
 | Where you are | Run |
 | --- | --- |
 | A checkout with `.vercel/project.json` or `.vercel/repo.json`, or `VERCEL_ORG_ID` set | Nothing extra: it's that team's board |
 | Anywhere else, or the user means another team's board | Add `--scope <team>`, the team's slug or ID |
 | The user means another of the team's boards | Add `--name <board>`, and `--ensure` to create it |
-| The user gives you a board URL | Add `--url <url>`, or set `BOARD_URL` |
+| The user gives you a board URL | Add `--url <url>`, or set `BOARD_URL`, without `--scope` |
 
 If nothing says which team, ask rather than guess: `missing_scope` lists the
 user's teams in `choices`, and so does `vercel teams ls`. `whoami` shows where
