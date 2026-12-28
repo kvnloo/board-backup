@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto'
+import { chmodSync } from 'node:fs'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { Attachment, ATTACHMENT_BYTES_MAX, DIRECT_UPLOAD_BYTES_MAX, type Attachment as AttachmentType } from '../contract/schemas.ts'
@@ -34,14 +35,23 @@ export function memoryBlob(): BlobStore {
   }
 }
 
-/** Files on disk, under `dir`: a local board's, next to its database. */
+/**
+ * Files on disk, under `dir`: a local board's, next to its database. `dir`, the folders under it,
+ * and the files in them are their owner's alone to read and write.
+ */
 export function fsBlob(dir: string): BlobStore {
   const path = (key: string) => join(dir, ...key.split('/'))
+  try {
+    // Files already under `dir` are reached through it alone.
+    chmodSync(dir, 0o700)
+  } catch {
+    // Missing, or another account's folder.
+  }
   return {
     async put(key, data, contentType) {
-      await mkdir(dirname(path(key)), { recursive: true })
-      await writeFile(path(key), data)
-      await writeFile(`${path(key)}.type`, contentType)
+      await mkdir(dirname(path(key)), { recursive: true, mode: 0o700 })
+      await writeFile(path(key), data, { mode: 0o600 })
+      await writeFile(`${path(key)}.type`, contentType, { mode: 0o600 })
     },
     async get(key) {
       try {
