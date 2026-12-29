@@ -661,6 +661,8 @@ export class SlackProvider extends ChatSyncProvider<SlackEvent> {
   /** The client typing goes through, which tries once: a connector's, or the one given. */
   private readonly typist: (() => Promise<SlackClient | undefined>) | undefined
   private scopes: Promise<string[]> | undefined
+  /** Those scopes, once Slack has said them. */
+  private granted: string[] | undefined
 
   constructor(given: SlackOptions, sync: SyncFn<SlackEvent>) {
     const connected = typeof given.adapter === 'string' ? fromConnector(given.adapter) : null
@@ -1417,17 +1419,19 @@ export class SlackProvider extends ChatSyncProvider<SlackEvent> {
   /**
    * `canCustomize` for a status, asked once on its own client, which gives up at the first refusal:
    * that one is kept from no one else, so a post that asks meanwhile still waits Slack out for its name.
+   * Nor does a status wait on a post's ask, which may be retrying: it would land after the reply.
    */
   private async mayNameTypist(web: SlackClient): Promise<boolean> {
-    if (!this.scopes) {
+    if (!this.granted) {
       const scopes = await web.auth?.test().then(
         (said) => said.response_metadata?.scopes ?? [],
         () => null,
       )
       if (!scopes) return false
+      this.granted = scopes
       this.scopes ??= Promise.resolve(scopes)
     }
-    return this.canCustomize(web)
+    return this.granted.includes('chat:write.customize')
   }
 
   /** Whether the app may set a message's username and icon (`chat:write.customize`). */
@@ -1446,7 +1450,7 @@ export class SlackProvider extends ChatSyncProvider<SlackEvent> {
 
   /** Whether the app has a scope, from its scopes, asked once. */
   private async hasScope(web: SlackClient, scope: string): Promise<boolean> {
-    this.scopes ??= (async () => (await web.auth?.test())?.response_metadata?.scopes ?? [])().catch((error: unknown) => {
+    this.scopes ??= (async () => (this.granted = (await web.auth?.test())?.response_metadata?.scopes ?? []))().catch((error: unknown) => {
       this.scopes = undefined
       console.warn(`[board] slack: couldn't check the app's scopes (${slackError(error)}); posting as the app`)
       return []

@@ -343,6 +343,33 @@ describe("a thread's status in Slack", () => {
     expect(posted).toEqual([expect.objectContaining({ markdown_text: 'on it', username: as.name })])
   })
 
+  it("doesn't wait on a post still asking Slack what the app may do", async () => {
+    const statuses: Record<string, unknown>[] = []
+    const { client, posted } = slackWith(['chat:write.customize'])
+    // The post's own ask, which Slack holds off until the status is out.
+    const asked = Promise.withResolvers<{ response_metadata: { scopes: string[] } }>()
+    const waiting = vi.fn(() => asked.promise)
+    const typing = {
+      conversations: client.conversations,
+      assistant: { threads: { setStatus: async (args: Record<string, unknown>) => void statuses.push(args) } },
+      auth: { test: async () => ({ response_metadata: { scopes: ['chat:write.customize'] } }) },
+    }
+    const adapter = createSlackAdapter({ signingSecret: 'secret', botToken: 'xoxb-test' })
+    Object.assign(adapter, { initialize: async () => {} })
+    const provider = slack({ adapter, client: async () => ({ ...client, auth: { test: waiting } }), typing: async () => typing }, channels({}))
+    const post = provider.post(thread, 'thread', { markdown, as })
+    await vi.waitFor(() => expect(waiting).toHaveBeenCalled())
+    void provider.startTyping(thread, null, 'on it', as)
+    try {
+      await vi.waitFor(() => expect(statuses).toEqual([expect.objectContaining({ status: 'on it', username: as.name })]))
+      expect(posted).toEqual([])
+    } finally {
+      asked.resolve({ response_metadata: { scopes: ['chat:write.customize'] } })
+      await post
+    }
+    expect(posted).toEqual([expect.objectContaining({ markdown_text: 'on it', username: as.name })])
+  })
+
   it("shows as whoever the board's own code types for, which no request may say", async () => {
     const { team, statuses, root, julian, claude } = await typed(['chat:write', 'chat:write.customize'])
     expect((await claude('POST', '/messages', { channel: 'firehose', text: 'here' })).status).toBe(201)
